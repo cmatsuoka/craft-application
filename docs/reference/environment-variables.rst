@@ -16,7 +16,10 @@ Several environment variables from the host environment are passed to the
 managed build environment. While an application may adjust these by adjusting
 the ``environment`` dictionary attached to the ``ProviderService``,
 craft-application will by default forward the ``http_proxy``, ``https_proxy``
-and ``no_proxy`` environment variables from the host.
+and ``no_proxy`` environment variables from the host. Non-default configuration
+values are also forwarded as app-prefixed environment variables such as
+``<APP>_SLOTS`` and ``<APP>_PARALLEL_POLICY``, and command-line options are
+replayed with the command.
 
 Supported variables
 -------------------
@@ -48,11 +51,16 @@ by the app.
 Sets the default architecture to build for. Overridden by ``--build-for`` in
 lifecycle commands.
 
+.. _env-var-craft-parallel-policy:
+
 ``CRAFT_PARALLEL_POLICY``
 =========================
 
-Sets the scheduling policy for parallel lifecycle execution. Valid values are
-``conservative`` and ``aggressive``. Overridden by ``--parallel-policy``.
+Sets the default scheduling policy for parallel lifecycle execution. Valid
+values are ``conservative`` and ``aggressive``, and the default is
+``conservative``. The app-prefixed ``<APP>_PARALLEL_POLICY`` variable takes
+precedence over this variable, and ``--parallel-policy`` takes precedence over
+both. See :ref:`explanation-parallel-execution`.
 
 ``CRAFT_PLATFORM``
 ==================
@@ -60,11 +68,16 @@ Sets the scheduling policy for parallel lifecycle execution. Valid values are
 Sets the default platform to build. Overridden by ``--platform`` in lifecycle
 commands.
 
+.. _env-var-craft-slots:
+
 ``CRAFT_SLOTS``
 ===============
 
-Sets the number of parallel execution slots for lifecycle actions. Overridden by
-``--slots``.
+Sets the number of parallel execution slots for lifecycle actions. The value
+must be an integer of at least ``1``, and the default is ``1``. The app-prefixed
+``<APP>_SLOTS`` variable takes precedence over this variable, and ``--slots``
+takes precedence over both. This setting is independent of
+``CRAFT_PARALLEL_BUILD_COUNT``; see :ref:`explanation-parallel-execution`.
 
 ``CRAFT_SNAP_CHANNEL``
 ======================

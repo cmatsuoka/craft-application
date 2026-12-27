@@ -18,6 +18,28 @@ Changelog
 7.6.0 (unreleased)
 ------------------
 
+Application
+===========
+
+- Add the global ``--slots`` option to set the number of parallel lifecycle
+  execution slots. The default is ``1``, which preserves serial execution, and
+  the value must be an integer of at least ``1``.
+- Add the global ``--parallel-policy`` option to choose between the
+  ``conservative`` (default) and ``aggressive`` scheduling policies for parallel
+  lifecycle execution. Both new options can also be configured with
+  ``CRAFT_SLOTS``/``CRAFT_PARALLEL_POLICY`` or the app-prefixed variants, and
+  are forwarded to managed builds. The slot count is independent of the
+  ``parallel_build_count`` setting, which controls parallelism within a part's
+  build.
+- Brief mode shows one progress line per active slot using the last dispatched
+  action message, and falls back to permanent ``<slot N>`` lines when the output
+  is not a terminal. Parallel action failures report the traceback path and
+  ``.parallel-logs`` directory.
+- Applications that override ``LifecycleService._exec`` can continue using the
+  legacy per-action ``action_executor()`` loop; the default implementation
+  preserves serial behaviour when ``--slots`` is omitted, set to ``1``, or used
+  with a craft-parts version that does not support parallel execution.
+
 Services
 ========
 
@@ -45,6 +67,7 @@ Documentation
 =============
 
 - Add a :ref:`explanation-build-slices` explanation.
+- Add a :ref:`explanation-parallel-execution` explanation.
 
 For a complete list of commits, check out the `7.6.0`_ release on GitHub.
 
