@@ -137,6 +137,8 @@ def test_special_inputs(capsys, monkeypatch, app, argv, stdout, stderr, exit_cod
 def _create_command(command_name):
     class _FakeCommand(craft_application.commands.AppCommand):
         name = command_name
+        help_msg = f"{command_name} command"
+        overview = f"\n{command_name} command\n"
 
     return _FakeCommand
 

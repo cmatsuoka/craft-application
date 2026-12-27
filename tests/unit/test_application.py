@@ -176,6 +176,8 @@ def test_add_get_command_groups(app, added_groups, expected):
 def _create_command(command_name):
     class _FakeCommand(commands.AppCommand):
         name = command_name
+        help_msg = f"{command_name} command"
+        overview = f"\n{command_name} command\n"
 
     return _FakeCommand
 

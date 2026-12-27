@@ -431,3 +431,7 @@ explicit = true
 
 [tool.uv.sources]
 python-apt = { index = "python-apt-wheels" }
+# Experimental branch sources; released floor pins (craft-cli>=3.5.0,
+# craft-parts>=2.37.1) remain in [project.dependencies].
+craft-cli = { git = "https://github.com/cmatsuoka/craft-cli", branch = "experimental/parallel-slots" }
+craft-parts = { git = "https://github.com/cmatsuoka/craft-parts", branch = "experimental/parallel-slots" }
