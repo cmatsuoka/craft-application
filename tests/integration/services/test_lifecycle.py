@@ -17,6 +17,7 @@
 
 import multiprocessing
 import os
+import re
 import textwrap
 from pathlib import Path
 from unittest import mock
@@ -91,6 +92,7 @@ def test_run_parallel(
     build_plan_service,
     mocker,
     request,
+    capfd,
 ):
     assert SlotExecutor is not None
     request.addfinalizer(callbacks.unregister_all)
@@ -129,11 +131,20 @@ def test_run_parallel(
         return parallel_result
 
     mocker.patch.object(SlotExecutor, "run", capture_run)
-    run(parallel_root, slots=3, policy="aggressive")
+    craft_cli.emit.init(
+        craft_cli.EmitterMode.BRIEF, "testcraft", "hi", streaming_brief=True
+    )
+    try:
+        run(parallel_root, slots=3, policy="aggressive")
+    finally:
+        craft_cli.emit.ended_ok()
+    parallel_output = capfd.readouterr().err
 
     assert _tree(serial_root) == _tree(parallel_root)
     assert parallel_result is not None
     assert parallel_result.max_concurrent > 1
+    dispatched_slots = set(re.findall(r"<slot (\d+)> ", parallel_output))
+    assert len(dispatched_slots) >= 2, parallel_output
 
 
 @pytest.mark.parametrize(

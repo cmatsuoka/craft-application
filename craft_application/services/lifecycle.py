@@ -160,6 +160,8 @@ class LifecycleService(base.AppService):
         self._cache_dir = cache_dir
         self._parallel_slots = parallel_slots
         self._parallel_policy = parallel_policy
+        # Retain the latest dispatch assignment for diagnostics and slot reporting.
+        self._action_slots: dict[int, int | None] = {}
         self._manager_kwargs = lifecycle_kwargs
         self._lcm: LifecycleManager = None  # ty: ignore[invalid-assignment]
         self._requires_repack = False
@@ -438,6 +440,7 @@ class LifecycleService(base.AppService):
 
         Applications must override this method to handle errors before craft-application.
         """
+        self._action_slots.clear()
         supports_parallel = self._supports_parallel_execution()
         with self._get_action_executor(supports_parallel=supports_parallel) as aex:
             if self._parallel_slots <= 1 or not supports_parallel:
@@ -478,11 +481,12 @@ class LifecycleService(base.AppService):
             prime_policy=self._parallel_policy,
         )
 
-    @staticmethod
     def _report_dispatch(
+        self,
         actions: list[Action],
     ) -> Callable[[int, int | None], None]:
         def on_dispatch(action_index: int, slot: int | None) -> None:
+            self._action_slots[action_index] = slot
             message = _get_parts_action_message(actions[action_index])
             if slot is None:
                 emit.progress(message)
@@ -490,7 +494,7 @@ class LifecycleService(base.AppService):
             if _progress_accepts_slot():
                 emit.progress(message, slot=slot)
             else:
-                emit.verbose(f"Slot {slot}: {message}")
+                emit.progress(f"<slot {slot}> {message}")
 
         return on_dispatch
 

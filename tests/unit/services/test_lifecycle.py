@@ -627,6 +627,12 @@ def test_run_parallel(
     mock_progress = mocker.patch.object(lifecycle.emit, "progress")
     on_dispatch(1, 3)
     mock_progress.assert_called_once_with("Building my-part", slot=3)
+    assert service._action_slots == {1: 3}
+
+    on_dispatch(2, 1)
+    assert service._action_slots == {1: 3, 2: 1}
+    on_dispatch(1, 0)
+    assert service._action_slots == {1: 0, 2: 1}
 
 
 def test_exec_serial_wraps_actions_in_open_stream(
@@ -688,7 +694,7 @@ def test_exec_parallel_skips_execute_for_empty_actions(
     assert executor.method_calls == []
 
 
-def test_on_dispatch_falls_back_to_verbose_without_slot_api(
+def test_on_dispatch_falls_back_to_prefixed_progress_without_slot_api(
     app_metadata,
     fake_project,
     fake_services,
@@ -729,8 +735,9 @@ def test_on_dispatch_falls_back_to_verbose_without_slot_api(
 
     on_dispatch(1, 3)
 
-    assert progress_calls == []
-    mock_verbose.assert_called_once_with("Slot 3: Building my-part")
+    assert progress_calls == ["<slot 3> Building my-part"]
+    mock_verbose.assert_not_called()
+    assert service._action_slots == {1: 3}
 
 
 def test_override_exec_stays_serial(
