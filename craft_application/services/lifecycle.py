@@ -18,10 +18,12 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import types
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import craft_parts.errors as parts_errors
 import craft_platforms
 import distro
 from craft_cli import CraftError, emit
@@ -46,6 +48,8 @@ from craft_application.services import base
 from craft_application.util import repositories
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Callable
+
     from craft_parts.plugins import Plugin
 
     from craft_application.application import AppMetadata
@@ -114,6 +118,15 @@ def _get_step(step_name: str) -> Step:
         return steps[step_name.upper()]
     except KeyError:
         raise RuntimeError(f"Invalid target step {step_name!r}") from None
+
+
+def _progress_accepts_slot() -> bool:
+    """Return whether the installed craft-cli progress API accepts a slot."""
+    parameters = inspect.signature(emit.progress).parameters.values()
+    return any(
+        parameter.name == "slot" or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
 
 
 class LifecycleService(base.AppService):
@@ -253,6 +266,29 @@ class LifecycleService(base.AppService):
             return str(build.build_for)
         return util.get_host_architecture()
 
+    def _wrap_parts_error(self, err: PartsError) -> errors.PartsLifecycleError:
+        lifecycle_error = errors.PartsLifecycleError.from_parts_error(err)
+        parallel_error_type = getattr(parts_errors, "ParallelActionError", None)
+        if parallel_error_type is None or not isinstance(err, parallel_error_type):
+            return lifecycle_error
+
+        logs_dir = Path(self._work_dir) / ".parallel-logs"
+        log_hint = f"Action logs can be found in {logs_dir}."
+        lifecycle_error.details = (
+            f"{lifecycle_error.details}\n{log_hint}"
+            if lifecycle_error.details
+            else log_hint
+        )
+        resolution_hint = (
+            f"Check {logs_dir} for the failed action's output and traceback."
+        )
+        lifecycle_error.resolution = (
+            f"{lifecycle_error.resolution}\n{resolution_hint}"
+            if lifecycle_error.resolution
+            else resolution_hint
+        )
+        return lifecycle_error
+
     def _init_lifecycle_manager(self) -> LifecycleManager:
         """Create and return the Lifecycle manager.
 
@@ -306,7 +342,7 @@ class LifecycleService(base.AppService):
                 **self._manager_kwargs,
             )
         except PartsError as err:
-            raise errors.PartsLifecycleError.from_parts_error(err) from err
+            raise self._wrap_parts_error(err) from err
 
     @property
     def prime_state_timestamp(self) -> float | None:
@@ -386,7 +422,7 @@ class LifecycleService(base.AppService):
             self._exec(actions)
 
         except PartsError as err:
-            raise errors.PartsLifecycleError.from_parts_error(err) from err
+            raise self._wrap_parts_error(err) from err
         except CraftError:
             # CraftError passthrough to be handled by the application.
             raise
@@ -402,37 +438,61 @@ class LifecycleService(base.AppService):
 
         Applications must override this method to handle errors before craft-application.
         """
-        if self._parallel_slots > 1:
-            self._exec_parallel(actions)
-            return
-
-        with self._lcm.action_executor() as aex:
-            for action in actions:
-                message = _get_parts_action_message(action)
-                emit.progress(message)
+        supports_parallel = self._supports_parallel_execution()
+        with self._get_action_executor(supports_parallel=supports_parallel) as aex:
+            if self._parallel_slots <= 1 or not supports_parallel:
+                for action in actions:
+                    message = _get_parts_action_message(action)
+                    emit.progress(message)
+                    with emit.open_stream() as stream:
+                        aex.execute(action, stdout=stream, stderr=stream)
+            elif actions:
                 with emit.open_stream() as stream:
-                    aex.execute(action, stdout=stream, stderr=stream)
+                    aex.execute(
+                        actions,
+                        stdout=stream,
+                        stderr=stream,
+                        on_dispatch=self._report_dispatch(actions),
+                    )
 
-    def _exec_parallel(self, actions: list[Action]) -> None:
-        """Execute all lifecycle actions using the parallel slot executor."""
+    def _supports_parallel_execution(self) -> bool:
+        """Return whether the installed craft-parts supports parallel execution."""
+        try:
+            action_executor = self._lcm.action_executor
+            spec_class = getattr(self._lcm, "_spec_class", None)
+            if spec_class is not None:
+                action_executor = spec_class.action_executor
+            parameters = inspect.signature(action_executor).parameters
+        except (TypeError, ValueError):
+            return False
 
-        def report_dispatch(index: int, slot: int | None) -> None:
-            emit.progress(_get_parts_action_message(actions[index]), slot=slot)
+        return {"slots", "overlay_policy", "prime_policy"}.issubset(parameters)
 
-        with (
-            self._lcm.action_executor(
-                slots=self._parallel_slots,
-                overlay_policy=self._parallel_policy,
-                prime_policy=self._parallel_policy,
-            ) as aex,
-            emit.open_stream() as stream,
-        ):
-            aex.execute(
-                actions,
-                stdout=stream,
-                stderr=stream,
-                on_dispatch=report_dispatch,
-            )
+    def _get_action_executor(self, *, supports_parallel: bool) -> Any:  # noqa: ANN401
+        """Get an action executor compatible with the installed craft-parts."""
+        if not supports_parallel:
+            return self._lcm.action_executor()
+        return self._lcm.action_executor(
+            slots=self._parallel_slots,
+            overlay_policy=self._parallel_policy,
+            prime_policy=self._parallel_policy,
+        )
+
+    @staticmethod
+    def _report_dispatch(
+        actions: list[Action],
+    ) -> Callable[[int, int | None], None]:
+        def on_dispatch(action_index: int, slot: int | None) -> None:
+            message = _get_parts_action_message(actions[action_index])
+            if slot is None:
+                emit.progress(message)
+                return
+            if _progress_accepts_slot():
+                emit.progress(message, slot=slot)
+            else:
+                emit.verbose(f"Slot {slot}: {message}")
+
+        return on_dispatch
 
     def post_prime(self, step_info: StepInfo) -> bool:
         """Perform any necessary post-lifecycle modifications to the prime directory.

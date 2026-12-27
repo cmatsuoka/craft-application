@@ -25,6 +25,7 @@ from unittest import mock
 
 import craft_parts
 import craft_parts.callbacks
+import craft_parts.errors
 import craft_platforms
 import distro
 import pytest
@@ -545,7 +546,33 @@ def test_run_success(
     with check:
         lcm.plan.assert_called_once_with(Step.BUILD, part_names=None)
     with check:
+        lcm.action_executor.assert_called_once_with(
+            slots=1,
+            overlay_policy="conservative",
+            prime_policy="conservative",
+        )
+    with check:
         assert executor.method_calls == executor_calls
+
+
+def test_legacy_action_executor_is_used_without_parallel_arguments():
+    action_executor = mock.Mock()
+
+    class LegacyLifecycleManager:
+        def action_executor(self):
+            return action_executor
+
+    service = mock.Mock()
+    service._lcm = LegacyLifecycleManager()
+
+    assert not lifecycle.LifecycleService._supports_parallel_execution(service)
+    assert (
+        lifecycle.LifecycleService._get_action_executor(
+            service,
+            supports_parallel=False,
+        )
+        is action_executor
+    )
 
 
 @pytest.mark.parametrize(
@@ -600,6 +627,181 @@ def test_run_parallel(
     mock_progress = mocker.patch.object(lifecycle.emit, "progress")
     on_dispatch(1, 3)
     mock_progress.assert_called_once_with("Building my-part", slot=3)
+
+
+def test_exec_serial_wraps_actions_in_open_stream(
+    fake_parts_lifecycle,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    mocker,
+):
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    actions = [
+        Action("my-part", Step.PULL),
+        Action("my-part", Step.BUILD),
+    ]
+    lcm = fake_parts_lifecycle._lcm
+    lcm.plan.return_value = actions
+    executor = lcm.action_executor.return_value.__enter__.return_value
+    mock_open_stream = mocker.patch.object(lifecycle.emit, "open_stream")
+    stream = mock_open_stream.return_value.__enter__.return_value
+
+    fake_parts_lifecycle.run("build")
+
+    assert mock_open_stream.call_count == len(actions)
+    assert executor.method_calls == [
+        mock.call.execute(action, stdout=stream, stderr=stream) for action in actions
+    ]
+
+
+def test_exec_parallel_skips_execute_for_empty_actions(
+    app_metadata,
+    fake_project,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    tmp_path,
+):
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=3,
+        parallel_policy="aggressive",
+    )
+    service.setup()
+    lcm: Any = service._lcm
+    executor = lcm.action_executor.return_value.__enter__.return_value
+
+    service.run(None)
+
+    lcm.action_executor.assert_called_once_with(
+        slots=3,
+        overlay_policy="aggressive",
+        prime_policy="aggressive",
+    )
+    assert executor.method_calls == []
+
+
+def test_on_dispatch_falls_back_to_verbose_without_slot_api(
+    app_metadata,
+    fake_project,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    tmp_path,
+    mocker,
+):
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=2,
+    )
+    service.setup()
+    actions = [
+        Action("my-part", Step.PULL),
+        Action("my-part", Step.BUILD),
+    ]
+    lcm: Any = service._lcm
+    lcm.plan.return_value = actions
+    executor = lcm.action_executor.return_value.__enter__.return_value
+
+    service.run("build")
+
+    on_dispatch = executor.execute.call_args.kwargs["on_dispatch"]
+
+    progress_calls: list[str] = []
+
+    def progress(text: str, permanent: bool = False) -> None:
+        progress_calls.append(text)
+
+    mocker.patch.object(lifecycle.emit, "progress", new=progress)
+    mock_verbose = mocker.patch.object(lifecycle.emit, "verbose")
+
+    on_dispatch(1, 3)
+
+    assert progress_calls == []
+    mock_verbose.assert_called_once_with("Slot 3: Building my-part")
+
+
+def test_override_exec_stays_serial(
+    app_metadata,
+    fake_project,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    tmp_path,
+):
+    class SerialOverrideLifecycle(FakePartsLifecycle):
+        def _exec(self, actions: list[Action]) -> None:
+            with self._lcm.action_executor() as aex:
+                for action in actions:
+                    aex.execute(action)
+
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    service = SerialOverrideLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=3,
+        parallel_policy="aggressive",
+    )
+    service.setup()
+    actions = [
+        Action("my-part", Step.PULL),
+        Action("my-part", Step.BUILD),
+    ]
+    lcm: Any = service._lcm
+    lcm.plan.return_value = actions
+    executor = lcm.action_executor.return_value.__enter__.return_value
+
+    service.run("build")
+
+    lcm.action_executor.assert_called_once_with()
+    assert executor.method_calls == [mock.call.execute(action) for action in actions]
+
+
+def test_run_parallel_action_error_adds_parallel_logs_directory(
+    fake_parts_lifecycle,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    tmp_path,
+):
+    parallel_action_error = getattr(craft_parts.errors, "ParallelActionError", None)
+    if parallel_action_error is None:
+        pytest.skip("parallel action errors require experimental craft-parts")
+
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    log_file = tmp_path / "work" / ".parallel-logs" / "0001.traceback"
+    parts_error = parallel_action_error(
+        "Build my-part",
+        "CalledProcessError",
+        "boom",
+        log_file=log_file,
+    )
+    fake_parts_lifecycle._lcm.plan.side_effect = parts_error
+
+    with pytest.raises(PartsLifecycleError) as exc_info:
+        fake_parts_lifecycle.run("build")
+
+    logs_dir = tmp_path / "work" / ".parallel-logs"
+    assert exc_info.value.details is not None
+    assert exc_info.value.resolution is not None
+    assert str(logs_dir) in exc_info.value.details
+    assert str(logs_dir) in exc_info.value.resolution
 
 
 def test_run_no_step(

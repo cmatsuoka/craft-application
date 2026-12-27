@@ -15,8 +15,10 @@
 # with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Integration tests for parts lifecycle."""
 
+import multiprocessing
 import os
 import textwrap
+from pathlib import Path
 from unittest import mock
 
 import craft_cli
@@ -24,8 +26,34 @@ import craft_parts
 import pytest
 import pytest_check
 from craft_application.services.lifecycle import LifecycleService
+from craft_parts import callbacks
 from craft_parts.plugins import plugins
 from craft_parts.plugins.nil_plugin import NilPlugin
+
+try:
+    from craft_parts.parallel.slot_executor import SlotExecutor
+except ImportError:
+    SlotExecutor = None
+
+
+def _tree(root: Path) -> dict[str, tuple[str, bytes | str | None]]:
+    """Return a comparable representation of a project tree."""
+    result: dict[str, tuple[str, bytes | str | None]] = {}
+    for entry in sorted(root.rglob("*")):
+        relative = entry.relative_to(root)
+        if ".parallel-logs" in relative.parts:
+            continue
+        if entry.is_symlink():
+            result[str(relative)] = (
+                "link",
+                str(entry.readlink()).replace(str(root), "<root>"),
+            )
+        elif entry.is_file():
+            contents = entry.read_bytes().replace(str(root).encode(), b"<root>")
+            result[str(relative)] = ("file", contents)
+        elif entry.is_dir():
+            result[str(relative)] = ("dir", None)
+    return result
 
 
 @pytest.fixture(
@@ -51,29 +79,61 @@ def parts_lifecycle(app_metadata, fake_project, fake_services, tmp_path, request
     return service
 
 
+@pytest.mark.skipif(
+    SlotExecutor is None or "fork" not in multiprocessing.get_all_start_methods(),
+    reason="parallel lifecycle execution requires experimental craft-parts and fork",
+)
 def test_run_parallel(
-    app_metadata, fake_project, fake_services, tmp_path, build_plan_service
+    app_metadata,
+    fake_project,
+    fake_services,
+    tmp_path,
+    build_plan_service,
+    mocker,
+    request,
 ):
+    assert SlotExecutor is not None
+    request.addfinalizer(callbacks.unregister_all)
     fake_services.get("project").set(fake_project)
     fake_project.parts = {
         "my-part": {"plugin": "nil"},
         "your-part": {"plugin": "nil"},
     }
-    service = LifecycleService(
-        app_metadata,
-        fake_services,
-        work_dir=tmp_path / "work",
-        cache_dir=tmp_path / "cache",
-        parallel_slots=2,
-        parallel_policy="aggressive",
-    )
-    service.setup()
-    build_plan_service.setup()
-    build_plan_service.set_platforms("s390x")
 
-    service.run("prime")
+    def run(run_root: Path, *, slots: int, policy: str) -> None:
+        callbacks.unregister_all()
+        build_plan_service.setup()
+        build_plan_service.set_platforms("s390x")
+        service = LifecycleService(
+            app_metadata,
+            fake_services,
+            work_dir=run_root / "work",
+            cache_dir=run_root / "cache",
+            parallel_slots=slots,
+            parallel_policy=policy,
+        )
+        service.setup()
+        service.run("prime")
+        assert service.prime_dir.is_dir()
 
-    assert service.prime_dir.is_dir()
+    serial_root = tmp_path / "serial"
+    parallel_root = tmp_path / "parallel"
+    run(serial_root, slots=1, policy="conservative")
+
+    parallel_result = None
+    original_run = SlotExecutor.run
+
+    def capture_run(executor: SlotExecutor):
+        nonlocal parallel_result
+        parallel_result = original_run(executor)
+        return parallel_result
+
+    mocker.patch.object(SlotExecutor, "run", capture_run)
+    run(parallel_root, slots=3, policy="aggressive")
+
+    assert _tree(serial_root) == _tree(parallel_root)
+    assert parallel_result is not None
+    assert parallel_result.max_concurrent > 1
 
 
 @pytest.mark.parametrize(
