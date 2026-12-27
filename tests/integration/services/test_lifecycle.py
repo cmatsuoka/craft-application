@@ -18,6 +18,7 @@
 import multiprocessing
 import os
 import re
+import sys
 import textwrap
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,7 @@ import craft_parts
 import pytest
 import pytest_check
 from craft_application.services.lifecycle import LifecycleService
+from craft_application.util import yaml
 from craft_parts import callbacks
 from craft_parts.plugins import plugins
 from craft_parts.plugins.nil_plugin import NilPlugin
@@ -57,6 +59,129 @@ def _tree(root: Path) -> dict[str, tuple[str, bytes | str | None]]:
     return result
 
 
+def _state_files(root: Path) -> dict[str, object]:
+    """Return parsed step state files keyed by their path in the run root."""
+    result: dict[str, object] = {}
+    parts_dir = root / "work" / "parts"
+    if not parts_dir.exists():
+        return result
+    for path in sorted(parts_dir.glob("*/state/*")):
+        if path.is_file():
+            key = path.relative_to(root).as_posix()
+            result[key] = yaml.safe_yaml_load(path.read_text())
+    return result
+
+
+def _marker_sequence(output: str) -> list[str]:
+    """Return the action output markers in the order they were displayed."""
+    return [
+        line.strip()
+        for line in output.splitlines()
+        if line.strip().startswith(":: out:")
+    ]
+
+
+def _describe_mismatch(serial: dict[str, object], parallel: dict[str, object]) -> str:
+    """Summarize which keys are missing, extra, or content-mismatched."""
+    only_serial = sorted(set(serial) - set(parallel))
+    only_parallel = sorted(set(parallel) - set(serial))
+    mismatched = sorted(
+        key for key in set(serial) & set(parallel) if serial[key] != parallel[key]
+    )
+    return (
+        f"only in serial {only_serial}, only in parallel {only_parallel}, "
+        f"content differs {mismatched}"
+    )
+
+
+def _compare_runs(
+    serial_root: Path,
+    parallel_root: Path,
+    serial_output: str,
+    parallel_output: str,
+    *,
+    allow_parallel_extras: bool,
+) -> list[str]:
+    """Compare the observable results of serial and parallel runs."""
+    problems: list[str] = []
+    serial_tree = _tree(serial_root)
+    parallel_tree = _tree(parallel_root)
+    serial_states = _state_files(serial_root)
+    parallel_states = _state_files(parallel_root)
+
+    if allow_parallel_extras:
+        for key, value in serial_tree.items():
+            if key not in parallel_tree or parallel_tree[key] != value:
+                problems.append(f"tree[{key!r}] differs")
+        for key, value in serial_states.items():
+            if key not in parallel_states or parallel_states[key] != value:
+                problems.append(f"state[{key!r}] differs")
+    else:
+        if serial_tree != parallel_tree:
+            problems.append(
+                "project trees differ: "
+                + _describe_mismatch(serial_tree, parallel_tree)
+            )
+        if serial_states != parallel_states:
+            problems.append(
+                "state files differ: "
+                + _describe_mismatch(serial_states, parallel_states)
+            )
+
+    serial_markers = _marker_sequence(serial_output)
+    parallel_markers = _marker_sequence(parallel_output)
+    # Exact order matters: the parallel scheduler releases captured output
+    # in plan order (not completion order), so markers must match serial.
+    # If emission ordering ever changes deliberately, relax this comparison.
+    if serial_markers != parallel_markers:
+        problems.append(
+            f"output marker sequences differ: {serial_markers} != {parallel_markers}"
+        )
+
+    return problems
+
+
+def _part_script(name: str, *, fail: bool = False) -> str:
+    """Build an override-build script that emits markers and creates a file."""
+    lines = [f'echo "out:{name}"']
+    if fail:
+        lines.append("exit 1")
+    else:
+        lines.extend(
+            [
+                'mkdir -p "${CRAFT_PART_INSTALL}/usr/bin"',
+                f'printf "%s" "{name}" > "${{CRAFT_PART_INSTALL}}/usr/bin/{name}"',
+            ]
+        )
+    return "\n".join(lines)
+
+
+_SCENARIOS = {
+    "independent": {
+        "a": {"plugin": "nil", "override-build": _part_script("a")},
+        "b": {"plugin": "nil", "override-build": _part_script("b")},
+    },
+    "chain": {
+        "a": {"plugin": "nil", "override-build": _part_script("a")},
+        "b": {
+            "plugin": "nil",
+            "after": ["a"],
+            "override-build": _part_script("b"),
+        },
+        "c": {"plugin": "nil", "override-build": _part_script("c")},
+    },
+    "failing-build": {
+        "a": {"plugin": "nil", "override-build": _part_script("a")},
+        "b": {
+            "plugin": "nil",
+            "after": ["a"],
+            "override-build": _part_script("b", fail=True),
+        },
+        "c": {"plugin": "nil", "override-build": _part_script("c")},
+    },
+}
+
+
 @pytest.fixture(
     params=[
         pytest.param({"my-part": {"plugin": "nil"}}, id="basic"),
@@ -84,6 +209,7 @@ def parts_lifecycle(app_metadata, fake_project, fake_services, tmp_path, request
     SlotExecutor is None or "fork" not in multiprocessing.get_all_start_methods(),
     reason="parallel lifecycle execution requires experimental craft-parts and fork",
 )
+@pytest.mark.parametrize("scenario", list(_SCENARIOS))
 def test_run_parallel(
     app_metadata,
     fake_project,
@@ -93,16 +219,18 @@ def test_run_parallel(
     mocker,
     request,
     capfd,
+    monkeypatch,
+    scenario,
 ):
     assert SlotExecutor is not None
+    monkeypatch.setattr(sys, "stdout", sys.__stdout__)
+    monkeypatch.setattr(sys, "stderr", sys.__stderr__)
     request.addfinalizer(callbacks.unregister_all)
     fake_services.get("project").set(fake_project)
-    fake_project.parts = {
-        "my-part": {"plugin": "nil"},
-        "your-part": {"plugin": "nil"},
-    }
+    fake_project.parts = _SCENARIOS[scenario]
+    failing = scenario == "failing-build"
 
-    def run(run_root: Path, *, slots: int, policy: str) -> None:
+    def run(run_root: Path, *, slots: int, policy: str) -> craft_cli.CraftError | None:
         callbacks.unregister_all()
         build_plan_service.setup()
         build_plan_service.set_platforms("s390x")
@@ -115,12 +243,15 @@ def test_run_parallel(
             parallel_policy=policy,
         )
         service.setup()
-        service.run("prime")
+        try:
+            service.run("prime")
+        except craft_cli.CraftError as err:
+            return err
         assert service.prime_dir.is_dir()
+        return None
 
     serial_root = tmp_path / "serial"
     parallel_root = tmp_path / "parallel"
-    run(serial_root, slots=1, policy="conservative")
 
     parallel_result = None
     original_run = SlotExecutor.run
@@ -132,19 +263,101 @@ def test_run_parallel(
 
     mocker.patch.object(SlotExecutor, "run", capture_run)
     craft_cli.emit.init(
-        craft_cli.EmitterMode.BRIEF, "testcraft", "hi", streaming_brief=True
+        craft_cli.EmitterMode.VERBOSE,
+        "testcraft",
+        "hi",
+        log_filepath=tmp_path / "emitter.log",
     )
     try:
-        run(parallel_root, slots=3, policy="aggressive")
+        capfd.readouterr()
+        serial_error = run(serial_root, slots=1, policy="conservative")
+        serial_output = capfd.readouterr().err
+        parallel_error = run(parallel_root, slots=3, policy="aggressive")
+        parallel_output = capfd.readouterr().err
     finally:
         craft_cli.emit.ended_ok()
-    parallel_output = capfd.readouterr().err
 
-    assert _tree(serial_root) == _tree(parallel_root)
+    if failing:
+        assert serial_error is not None
+        assert parallel_error is not None
+    else:
+        assert serial_error is None
+        assert parallel_error is None
+    problems = _compare_runs(
+        serial_root,
+        parallel_root,
+        serial_output,
+        parallel_output,
+        allow_parallel_extras=failing,
+    )
+    assert not problems, "\n".join(problems)
     assert parallel_result is not None
     assert parallel_result.max_concurrent > 1
     dispatched_slots = set(re.findall(r"<slot (\d+)> ", parallel_output))
     assert len(dispatched_slots) >= 2, parallel_output
+
+
+def test_parallel_differential_comparison_detects_mismatch(tmp_path):
+    """Negative control: the differential comparison rejects a corrupted run."""
+    serial_root = tmp_path / "serial"
+    parallel_root = tmp_path / "parallel"
+    for root in (serial_root, parallel_root):
+        (root / "work" / "prime" / "usr" / "bin").mkdir(parents=True)
+        (root / "work" / "prime" / "usr" / "bin" / "a").write_text("a")
+        state_dir = root / "work" / "parts" / "a" / "state"
+        state_dir.mkdir(parents=True)
+        (state_dir / "build").write_text("files: []\n")
+    output = ":: out:a\n"
+
+    assert (
+        _compare_runs(
+            serial_root,
+            parallel_root,
+            output,
+            output,
+            allow_parallel_extras=False,
+        )
+        == []
+    )
+
+    (parallel_root / "work" / "prime" / "usr" / "bin" / "a").write_text("changed")
+    assert any(
+        "project trees differ" in problem
+        for problem in _compare_runs(
+            serial_root,
+            parallel_root,
+            output,
+            output,
+            allow_parallel_extras=False,
+        )
+    )
+
+    (parallel_root / "work" / "prime" / "usr" / "bin" / "a").write_text("a")
+    (parallel_root / "work" / "parts" / "a" / "state" / "build").write_text(
+        "files:\n  - changed\n"
+    )
+    assert any(
+        "state files differ" in problem
+        for problem in _compare_runs(
+            serial_root,
+            parallel_root,
+            output,
+            output,
+            allow_parallel_extras=False,
+        )
+    )
+
+    (parallel_root / "work" / "parts" / "a" / "state" / "build").write_text(
+        "files: []\n"
+    )
+    problems = _compare_runs(
+        serial_root,
+        parallel_root,
+        output,
+        "",
+        allow_parallel_extras=False,
+    )
+    assert any("output marker sequences differ" in problem for problem in problems)
 
 
 @pytest.mark.parametrize(
