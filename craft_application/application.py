@@ -47,8 +47,41 @@ if TYPE_CHECKING:
     from craft_application.services import service_factory
     from craft_application.util import ProServices
 
+
+def _validate_slots(value: str) -> int:
+    """Validate the ``--slots`` global option."""
+    try:
+        slots = int(value)
+    except ValueError:
+        raise craft_cli.ArgumentParsingError(
+            f"Invalid value for '--slots': {value!r} is not an integer."
+        ) from None
+    if slots < 1:
+        raise craft_cli.ArgumentParsingError(
+            f"Invalid value for '--slots': must be at least 1, got {slots}."
+        )
+    return slots
+
+
 GLOBAL_VERSION = craft_cli.GlobalArgument(
     "version", "flag", "-V", "--version", "Show the application version and exit"
+)
+GLOBAL_SLOTS = craft_cli.GlobalArgument(
+    "slots",
+    "option",
+    None,
+    "--slots",
+    "Number of parallel execution slots",
+    validator=_validate_slots,
+)
+GLOBAL_PARALLEL_POLICY = craft_cli.GlobalArgument(
+    "parallel_policy",
+    "option",
+    None,
+    "--parallel-policy",
+    "Set the scheduling policy for parallel execution to 'conservative' or 'aggressive'",
+    choices=["conservative", "aggressive"],
+    case_sensitive=False,
 )
 
 DEFAULT_CLI_LOGGERS = frozenset(
@@ -193,7 +226,13 @@ class Application:
         self.app = app
         self.services = services
         self._command_groups: list[craft_cli.CommandGroup] = []
-        self._global_arguments: list[craft_cli.GlobalArgument] = [GLOBAL_VERSION]
+        self._global_arguments: list[craft_cli.GlobalArgument] = [
+            GLOBAL_VERSION,
+            GLOBAL_SLOTS,
+            GLOBAL_PARALLEL_POLICY,
+        ]
+        self._slots: int | None = None
+        self._parallel_policy: str | None = None
         self._cli_loggers = DEFAULT_CLI_LOGGERS | set(extra_loggers)
         self._partitions: list[str] | None = None
         # Cached project object, allows only the first time we load the project
@@ -387,6 +426,8 @@ class Application:
             cache_dir=self.cache_dir,
             work_dir=self._work_dir,
             use_host_sources=bool(self._pro_services),
+            parallel_slots=self._get_parallel_slots(),
+            parallel_policy=self._get_parallel_policy(),
         )
         self.services.update_kwargs(
             "provider",
@@ -426,6 +467,9 @@ class Application:
                     global_args = dispatcher.pre_parse_args(sys.argv[1:], app_config)
             else:
                 global_args = dispatcher.pre_parse_args(sys.argv[1:], app_config)
+
+            self._slots = global_args.get("slots")
+            self._parallel_policy = global_args.get("parallel_policy")
 
             if global_args.get("version"):
                 craft_cli.emit.message(f"{self.app.name} {self.app.version}")
@@ -508,6 +552,20 @@ class Application:
                     details=f"Not a directory: {project_dir}",
                     resolution="Ensure the path entered is correct.",
                 )
+
+    def _get_parallel_slots(self) -> int:
+        """Get the effective number of parallel execution slots."""
+        if self._slots is not None:
+            return self._slots
+        slots = self.services.get("config").get("slots")
+        return slots if slots is not None else 1
+
+    def _get_parallel_policy(self) -> str:
+        """Get the effective parallel execution policy."""
+        if self._parallel_policy is not None:
+            return self._parallel_policy
+        policy = self.services.get("config").get("parallel_policy")
+        return policy if policy is not None else "conservative"
 
     def get_arg_or_config(self, parsed_args: argparse.Namespace, item: str) -> Any:  # noqa: ANN401
         """Get a configuration option that could be overridden by a command argument.

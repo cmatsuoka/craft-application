@@ -51,6 +51,31 @@ def parts_lifecycle(app_metadata, fake_project, fake_services, tmp_path, request
     return service
 
 
+def test_run_parallel(
+    app_metadata, fake_project, fake_services, tmp_path, build_plan_service
+):
+    fake_services.get("project").set(fake_project)
+    fake_project.parts = {
+        "my-part": {"plugin": "nil"},
+        "your-part": {"plugin": "nil"},
+    }
+    service = LifecycleService(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=2,
+        parallel_policy="aggressive",
+    )
+    service.setup()
+    build_plan_service.setup()
+    build_plan_service.set_platforms("s390x")
+
+    service.run("prime")
+
+    assert service.prime_dir.is_dir()
+
+
 @pytest.mark.parametrize(
     "plugin_group",
     [

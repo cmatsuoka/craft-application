@@ -131,6 +131,11 @@ def test_setup_proxy_environment(
     ("given_environment", "expected_environment"),
     [
         ({"CRAFT_DEBUG": "1"}, {"TESTCRAFT_DEBUG": "True"}),
+        ({"CRAFT_SLOTS": "3"}, {"TESTCRAFT_SLOTS": "3"}),
+        (
+            {"TESTCRAFT_PARALLEL_POLICY": "aggressive"},
+            {"TESTCRAFT_PARALLEL_POLICY": "aggressive"},
+        ),
         (
             {"TESTCRAFT_PARALLEL_BUILD_COUNT": "13"},
             {"TESTCRAFT_PARALLEL_BUILD_COUNT": "13"},

@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 import pydantic
 from craft_cli import EmitterMode
 
@@ -49,6 +51,11 @@ class ConfigModel(pydantic.BaseModel):
     In managed mode, the provider is instructed to use the requested architecture.
     In destructive mode, the requested architecture must match the host architecture.
     """
+
+    slots: Annotated[int, pydantic.Field(ge=1)] = 1
+    """Number of parallel execution slots for lifecycle actions."""
+    parallel_policy: Literal["conservative", "aggressive"] = "conservative"
+    """Scheduling policy for parallel lifecycle execution."""
 
     parallel_build_count: int
     """The parallel build count to send to Craft Parts.

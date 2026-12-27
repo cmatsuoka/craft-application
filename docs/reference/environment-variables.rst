@@ -48,11 +48,23 @@ by the app.
 Sets the default architecture to build for. Overridden by ``--build-for`` in
 lifecycle commands.
 
+``CRAFT_PARALLEL_POLICY``
+=========================
+
+Sets the scheduling policy for parallel lifecycle execution. Valid values are
+``conservative`` and ``aggressive``. Overridden by ``--parallel-policy``.
+
 ``CRAFT_PLATFORM``
 ==================
 
 Sets the default platform to build. Overridden by ``--platform`` in lifecycle
 commands.
+
+``CRAFT_SLOTS``
+===============
+
+Sets the number of parallel execution slots for lifecycle actions. Overridden by
+``--slots``.
 
 ``CRAFT_SNAP_CHANNEL``
 ======================

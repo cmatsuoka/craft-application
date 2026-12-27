@@ -25,6 +25,7 @@ from unittest import mock
 
 import craft_application
 import craft_cli
+import pydantic
 import pytest
 import pytest_subprocess
 import snaphelpers
@@ -46,6 +47,10 @@ CRAFT_APPLICATION_TEST_ENTRY_VALUES = [
     ("platform", "mainframe", "mainframe"),
     ("build_for", "riscv64", "riscv64"),
     ("build_for", "s390x", "s390x"),
+    ("slots", "1", 1),
+    ("slots", "8", 8),
+    ("parallel_policy", "conservative", "conservative"),
+    ("parallel_policy", "aggressive", "aggressive"),
     *(("parallel_build_count", str(i), i) for i in range(10)),
     *(("max_parallel_build_count", str(i), i) for i in range(10)),
 ]
@@ -59,6 +64,7 @@ APP_SPECIFIC_TEST_ENTRY_VALUES = [
     ("my_default_int", "4294967296", 2**32),
     ("my_bool", "1", True),
     ("my_arch", "riscv64", launchpad.Architecture.RISCV64),
+    ("my_annotated_arch", "RISCV64", launchpad.Architecture.RISCV64),
 ]
 TEST_ENTRY_VALUES = CRAFT_APPLICATION_TEST_ENTRY_VALUES + APP_SPECIFIC_TEST_ENTRY_VALUES
 
@@ -196,6 +202,8 @@ def test_snap_config_handler(snap_config_handler, item: str, content: str):
         ("debug", False),
         ("lxd_remote", "local"),
         ("launchpad_instance", "production"),
+        ("slots", 1),
+        ("parallel_policy", "conservative"),
         # Application model items with defaults
         ("my_default_str", "default"),
         ("my_default_int", -1),
@@ -240,6 +248,19 @@ def test_default_config_handler_success(default_config_handler, item, expected):
             )
         ),
         *(
+            ("slots", {var: str(value)}, value)
+            for var, value in itertools.product(
+                ["CRAFT_SLOTS", "TESTCRAFT_SLOTS"], [1, 2, 8]
+            )
+        ),
+        *(
+            ("parallel_policy", {var: value}, value)
+            for var, value in itertools.product(
+                ["CRAFT_PARALLEL_POLICY", "TESTCRAFT_PARALLEL_POLICY"],
+                ["conservative", "aggressive"],
+            )
+        ),
+        *(
             ("parallel_build_count", {var: str(value)}, value)
             for var, value in itertools.product(
                 ["CRAFT_PARALLEL_BUILD_COUNT", "TESTCRAFT_PARALLEL_BUILD_COUNT"],
@@ -262,6 +283,33 @@ def test_config_service_converts_type(
         monkeypatch.setenv(key, value)
     fake_process.register(["/usr/bin/snapctl", fake_process.any()], stdout="{}")
     assert fake_services.config.get(item) == expected
+
+
+@pytest.mark.parametrize(
+    ("item", "environment_variables"),
+    [
+        ("slots", {"CRAFT_SLOTS": "0"}),
+        ("slots", {"TESTCRAFT_SLOTS": "-1"}),
+        ("slots", {"CRAFT_SLOTS": "many"}),
+        ("parallel_policy", {"CRAFT_PARALLEL_POLICY": "other"}),
+        ("parallel_policy", {"TESTCRAFT_PARALLEL_POLICY": "AGGRESSIVE"}),
+    ],
+)
+@pytest.mark.usefixtures("production_mode")
+def test_config_service_rejects_invalid_parallel_values(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_process: pytest_subprocess.FakeProcess,
+    fake_services,
+    item: str,
+    environment_variables: dict[str, str],
+):
+    monkeypatch.setattr("snaphelpers._ctl.Popen", subprocess.Popen)
+    for key, value in environment_variables.items():
+        monkeypatch.setenv(key, value)
+    fake_process.register(["/usr/bin/snapctl", fake_process.any()], stdout="{}")
+
+    with pytest.raises(pydantic.ValidationError):
+        fake_services.config.get(item)
 
 
 @pytest.mark.parametrize(

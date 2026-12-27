@@ -21,7 +21,7 @@ import abc
 import contextlib
 import enum
 import os
-from typing import TYPE_CHECKING, Any, TypeVar, cast, final
+from typing import TYPE_CHECKING, Annotated, Any, final, get_args, get_origin
 
 import pydantic
 import pydantic_core
@@ -36,9 +36,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from craft_application.services.service_factory import ServiceFactory
-
-
-T = TypeVar("T")
 
 
 class ConfigHandler(abc.ABC):
@@ -203,20 +200,30 @@ class ConfigService(base.AppService):
         else:
             return self._default_handler.get_raw(item)
 
-        return self._convert_type(value, field_info.annotation)  # ty: ignore[invalid-argument-type]
+        return self._convert_type(value, field_info.rebuild_annotation())
 
-    def _convert_type(self, value: str, field_type: type[T]) -> T:
+    def _convert_type(self, value: str, field_type: Any) -> Any:  # noqa: ANN401
         """Convert the value to the appropriate type."""
-        if isinstance(field_type, type):
-            if issubclass(field_type, str):
-                return field_type(value)
-            if issubclass(field_type, bool):
-                return cast(T, util.strtobool(value))
-            if issubclass(field_type, enum.Enum):
-                with contextlib.suppress(KeyError):
-                    return cast(T, field_type[value])
-                with contextlib.suppress(KeyError):
-                    return cast(T, field_type[value.upper()])
+        base_type = field_type
+        if get_origin(field_type) is Annotated:
+            base_type = get_args(field_type)[0]
+
+        if isinstance(base_type, type):
+            converted: Any = None
+            if issubclass(base_type, str):
+                converted = base_type(value)
+            elif issubclass(base_type, bool):
+                converted = util.strtobool(value)
+            elif issubclass(base_type, enum.Enum):
+                for candidate in (value, value.upper()):
+                    with contextlib.suppress(KeyError):
+                        converted = base_type[candidate]
+                        break
+            if converted is not None:
+                if field_type is base_type:
+                    return converted
+                return pydantic.TypeAdapter(field_type).validate_python(converted)
+
         field_adapter = pydantic.TypeAdapter(field_type)
         return field_adapter.validate_strings(value)
 

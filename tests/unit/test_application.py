@@ -279,7 +279,23 @@ def test_configure_services_pro_services(
 
     calls = {call.args[0]: call.kwargs for call in mock_update.call_args_list}
     assert calls["lifecycle"]["use_host_sources"] is bool(pro_services)
+    assert calls["lifecycle"]["parallel_slots"] == 1
+    assert calls["lifecycle"]["parallel_policy"] == "conservative"
     assert calls["provider"]["pro_services"] is pro_services
+
+
+def test_configure_services_parallel_settings(mocker, monkeypatch, app):
+    monkeypatch.setenv("TESTCRAFT_SLOTS", "4")
+    monkeypatch.setenv("TESTCRAFT_PARALLEL_POLICY", "aggressive")
+    mock_update = mocker.spy(app.services, "update_kwargs")
+    app._slots = 2
+    app._parallel_policy = "conservative"
+
+    app._configure_services("lxd")
+
+    calls = {call.args[0]: call.kwargs for call in mock_update.call_args_list}
+    assert calls["lifecycle"]["parallel_slots"] == 2
+    assert calls["lifecycle"]["parallel_policy"] == "conservative"
 
 
 @pytest.mark.parametrize(
@@ -345,6 +361,101 @@ def test_get_dispatcher_error(
     check.is_true(re.fullmatch(message, captured.err), captured.err)
 
 
+@pytest.mark.parametrize(
+    ("argv", "expected_slots", "expected_policy"),
+    [
+        ([], None, None),
+        (["--slots", "3"], 3, None),
+        (["--slots=8", "--parallel-policy", "conservative"], 8, "conservative"),
+        (["--parallel-policy", "AGGRESSIVE"], None, "aggressive"),
+    ],
+)
+def test_parallel_global_arguments(app, argv, expected_slots, expected_policy):
+    dispatcher = app._create_dispatcher()
+
+    global_args = dispatcher.pre_parse_args(["pull", *argv], app.app_config)
+
+    assert global_args["slots"] == expected_slots
+    assert global_args["parallel_policy"] == expected_policy
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--slots", "0"], r"must be at least 1, got 0"),
+        (["--slots", "-2"], r"must be at least 1, got -2"),
+        (["--slots", "many"], r"is not an integer"),
+        (
+            ["--parallel-policy", "other"],
+            r"Bad parallel_policy 'other'; valid values are 'conservative' and 'aggressive'",
+        ),
+    ],
+)
+def test_invalid_parallel_global_arguments(app, argv, message):
+    dispatcher = app._create_dispatcher()
+
+    with pytest.raises(craft_cli.ArgumentParsingError, match=message):
+        dispatcher.pre_parse_args(["pull", *argv], app.app_config)
+
+
+@pytest.mark.usefixtures("emitter", "production_mode")
+def test_get_dispatcher_stores_parallel_global_args_before_configure(monkeypatch, app):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["testcraft", "pull", "--slots", "3", "--parallel-policy", "AGGRESSIVE"],
+    )
+    seen = {}
+
+    def configure(global_args):
+        seen["slots"] = app._slots
+        seen["parallel_policy"] = app._parallel_policy
+
+    monkeypatch.setattr(app, "configure", configure)
+
+    app._get_dispatcher()
+
+    assert seen == {"slots": 3, "parallel_policy": "aggressive"}
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected_slots", "expected_policy"),
+    [
+        ({}, 1, "conservative"),
+        ({"CRAFT_SLOTS": "2", "CRAFT_PARALLEL_POLICY": "aggressive"}, 2, "aggressive"),
+        (
+            {
+                "CRAFT_SLOTS": "2",
+                "TESTCRAFT_SLOTS": "4",
+                "CRAFT_PARALLEL_POLICY": "conservative",
+                "TESTCRAFT_PARALLEL_POLICY": "aggressive",
+            },
+            4,
+            "aggressive",
+        ),
+    ],
+)
+def test_parallel_global_args_config_precedence(
+    monkeypatch, app, environ, expected_slots, expected_policy
+):
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+
+    assert app._get_parallel_slots() == expected_slots
+    assert app._get_parallel_policy() == expected_policy
+
+
+def test_parallel_global_args_override_config(monkeypatch, app):
+    monkeypatch.setenv("TESTCRAFT_SLOTS", "4")
+    monkeypatch.setenv("TESTCRAFT_PARALLEL_POLICY", "aggressive")
+    app._slots = 2
+    app._parallel_policy = "conservative"
+
+    assert app._get_parallel_slots() == 2
+    assert app._get_parallel_policy() == "conservative"
+
+
+@pytest.mark.usefixtures("emitter", "production_mode")
 def test_craft_lib_log_level(app_metadata, fake_services):
     craft_libs = [
         "craft_archives",

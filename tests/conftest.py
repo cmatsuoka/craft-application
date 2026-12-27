@@ -25,7 +25,7 @@ import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import metadata
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 from unittest.mock import Mock
 
 import craft_application
@@ -217,6 +217,9 @@ class FakeConfigModel(craft_application.ConfigModel):
         default_factory=lambda: {"dict": "yes"}
     )
     my_arch: launchpad.Architecture
+    my_annotated_arch: Annotated[
+        launchpad.Architecture, pydantic.AfterValidator(lambda arch: arch)
+    ] = launchpad.Architecture.AMD64
 
 
 @pytest.fixture(scope="session")

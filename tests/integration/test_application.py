@@ -72,20 +72,23 @@ Usage:
 Summary:    A fake app for testing craft-application
 
 Global options:
-       -h, --help:  Show this help message and exit
-    -v, --verbose:  Show debug information and be more verbose
-      -q, --quiet:  Only show warnings and errors, not progress
-      --verbosity:  Set the verbosity level to 'quiet', 'brief',
-                    'verbose', 'debug' or 'trace'
-    -V, --version:  Show the application version and exit
+           -h, --help:  Show this help message and exit
+        -v, --verbose:  Show debug information and be more verbose
+          -q, --quiet:  Only show warnings and errors, not progress
+          --verbosity:  Set the verbosity level to 'quiet', 'brief',
+                        'verbose', 'debug' or 'trace'
+        -V, --version:  Show the application version and exit
+              --slots:  Number of parallel execution slots
+    --parallel-policy:  Set the scheduling policy for parallel execution
+                        to 'conservative' or 'aggressive'
 
 Starter commands:
-             init:  Create an initial project filetree
-          version:  Show the application version and exit
+                 init:  Create an initial project filetree
+              version:  Show the application version and exit
 
 Commands can be classified as follows:
-        Lifecycle:  clean, pull, build, stage, prime, pack
-            Other:  init, version
+            Lifecycle:  clean, pull, build, stage, prime, pack
+                Other:  init, version
 
 For more information about a command, run 'testcraft help <command>'.
 For a summary of all commands, run 'testcraft help --all'.

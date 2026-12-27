@@ -125,6 +125,8 @@ class LifecycleService(base.AppService):
     :param cache_dir: The cache directory for parts processing.
     :param build_plan: The filtered build plan of platforms that are valid for
         the running host.
+    :param parallel_slots: The number of parallel execution slots to use.
+    :param parallel_policy: The scheduling policy for parallel execution.
     :param lifecycle_kwargs: Additional keyword arguments are passed through to the
         LifecycleManager on initialisation.
     """
@@ -136,11 +138,15 @@ class LifecycleService(base.AppService):
         *,
         work_dir: Path | str,
         cache_dir: Path | str,
+        parallel_slots: int = 1,
+        parallel_policy: str = "conservative",
         **lifecycle_kwargs: Any,
     ) -> None:
         super().__init__(app, services)
         self._work_dir = work_dir
         self._cache_dir = cache_dir
+        self._parallel_slots = parallel_slots
+        self._parallel_policy = parallel_policy
         self._manager_kwargs = lifecycle_kwargs
         self._lcm: LifecycleManager = None  # ty: ignore[invalid-assignment]
         self._requires_repack = False
@@ -396,12 +402,37 @@ class LifecycleService(base.AppService):
 
         Applications must override this method to handle errors before craft-application.
         """
+        if self._parallel_slots > 1:
+            self._exec_parallel(actions)
+            return
+
         with self._lcm.action_executor() as aex:
             for action in actions:
                 message = _get_parts_action_message(action)
                 emit.progress(message)
                 with emit.open_stream() as stream:
                     aex.execute(action, stdout=stream, stderr=stream)
+
+    def _exec_parallel(self, actions: list[Action]) -> None:
+        """Execute all lifecycle actions using the parallel slot executor."""
+
+        def report_dispatch(index: int, slot: int | None) -> None:
+            emit.progress(_get_parts_action_message(actions[index]), slot=slot)
+
+        with (
+            self._lcm.action_executor(
+                slots=self._parallel_slots,
+                overlay_policy=self._parallel_policy,
+                prime_policy=self._parallel_policy,
+            ) as aex,
+            emit.open_stream() as stream,
+        ):
+            aex.execute(
+                actions,
+                stdout=stream,
+                stderr=stream,
+                on_dispatch=report_dispatch,
+            )
 
     def post_prime(self, step_info: StepInfo) -> bool:
         """Perform any necessary post-lifecycle modifications to the prime directory.
