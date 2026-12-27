@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import textwrap
+from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
@@ -81,7 +82,9 @@ def _marker_sequence(output: str) -> list[str]:
     ]
 
 
-def _describe_mismatch(serial: dict[str, object], parallel: dict[str, object]) -> str:
+def _describe_mismatch(
+    serial: Mapping[str, object], parallel: Mapping[str, object]
+) -> str:
     """Summarize which keys are missing, extra, or content-mismatched."""
     only_serial = sorted(set(serial) - set(parallel))
     only_parallel = sorted(set(parallel) - set(serial))
