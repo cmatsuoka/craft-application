@@ -74,12 +74,17 @@ def _state_files(root: Path) -> dict[str, object]:
 
 
 def _marker_sequence(output: str) -> list[str]:
-    """Return the action output markers in the order they were displayed."""
-    return [
-        line.strip()
-        for line in output.splitlines()
-        if line.strip().startswith(":: out:")
-    ]
+    """Return the action output markers in the order they were displayed.
+
+    Parallel worker output carries ``<slot N>`` labels inserted by craft-parts
+    and craft-cli; remove them so serial and parallel runs compare equal.
+    """
+    markers = []
+    for line in output.splitlines():
+        cleaned = re.sub(r"<slot \d+> ", "", line.strip())
+        if cleaned.startswith(":: out:"):
+            markers.append(cleaned)
+    return markers
 
 
 def _describe_mismatch(

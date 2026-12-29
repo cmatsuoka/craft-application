@@ -1035,8 +1035,8 @@ wheels = [
 
 [[package]]
 name = "craft-cli"
-version = "0.0.post1148+gde638d1ea"
-source = { git = "https://github.com/cmatsuoka/craft-cli?branch=experimental%2Fparallel-slots#de638d1ea4815e3f17891b193f60e47c7ff8a701" }
+version = "0.0.post1150+g51559b8aa"
+source = { git = "https://github.com/cmatsuoka/craft-cli?branch=experimental%2Fparallel-slots#51559b8aa33a182946a2cd511ae810b96700a092" }
 dependencies = [
     { name = "jinja2" },
     { name = "platformdirs", version = "4.12.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1065,8 +1065,8 @@ wheels = [
 
 [[package]]
 name = "craft-parts"
-version = "2.38.0.post41+g5c6b14a6"
-source = { git = "https://github.com/cmatsuoka/craft-parts?branch=experimental%2Fparallel-slots#5c6b14a63b8106434efcce7c29d5184de141a793" }
+version = "2.38.0.post44+g6480808f"
+source = { git = "https://github.com/cmatsuoka/craft-parts?branch=experimental%2Fparallel-slots#6480808fafed8382f5f8f77048aa66e32d5cb80d" }
 dependencies = [
     { name = "lxml" },
     { name = "pydantic" },

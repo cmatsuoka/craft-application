@@ -79,28 +79,63 @@ parallelism.
 Progress output
 ---------------
 
-In brief mode, slot progress is rendered as a pinned block at the bottom of the
-terminal with one line per active slot. Lines are ordered by slot number and
-show the most recent action dispatched to that slot. A slot line remains visible
-until the lifecycle stops or fails; craft-parts reports dispatch events, not
-completion events, so the block does not show per-slot completion glyphs.
-Ephemeral messages without a slot occupy a temporary line above the block.
-Permanent messages print above the block and the block is redrawn below them.
+In brief mode on a terminal with ANSI escape support, slot progress is
+rendered as a pinned block at the bottom of the terminal with one status
+line per slot. Craft-parts reserves slot ``0`` for the parent process and
+numbers worker slots starting at one, so slot ``0`` is the main
+orchestrator row and ``Slot 01`` is worker slot ``1``. The main row shows
+plain orchestrator messages like serial output, with no slot label or
+status glyph, and ends with an elapsed-time counter while an action is
+running, for example ``Staging a (12.3s)``. Each worker row shows the most
+recently dispatched action for that slot followed by the latest output
+line produced by the action, starts with an animated braille spinner, and
+ends with the elapsed time of the current action, for example
+``⠋ Slot 01: Pulling a (5.2s)``. Rows are ordered by slot number, which
+keeps the main row pinned above the worker rows. When the parallel run
+ends, Craft Application marks every worker slot as finished through
+craft-cli's ``slot_done`` API: each line keeps its last message and shows a
+check mark, or a cross when the run failed, until the block ends.
+Craft-parts reports dispatch events, not completion events, so completion
+is inferred from the executor run finishing or raising; older craft-cli
+versions without the API show no glyphs. The busy spinner is stopped while
+the slot block is active so it does not overwrite slot lines. Ephemeral
+messages without a slot occupy a temporary line above the block. Permanent
+messages print above the block and the block is redrawn below them.
 
-When the output stream is not a terminal, slot updates are written as
-permanent lines that start with ``<slot N>`` followed by a space, rather than
-as a pinned block. A terminal that does not support ANSI escape sequences
-instead gets permanent lines indented by two spaces, without the slot label.
+When the output stream is not a terminal, brief mode writes permanent
+lines instead of a pinned block: worker lines are indented by two spaces
+(``  Slot 01: Pulling a``), the main row starts at the first column, and
+there are no status glyphs or ``<slot N>`` markers. A terminal that does
+not support ANSI escape sequences gets the same permanent lines.
 
-Verbose output also updates the slot block with the last dispatched action for
-each slot. Parallel action output is captured by craft-parts and replayed in
-plan order, without per-line slot labels. The ``<slot N>`` prefix is available
-for in-process output wrapped in a craft-cli slot context, but is not attached
-to each replayed line from a forked worker.
+Craft-parts prefixes captured parallel action output lines with
+``<slot N>``, where slot ``0`` identifies the parent process and slots
+``1`` and up identify worker slots. Markers appear only in raw (debug) and
+verbose output; brief output uses the slot block or the permanent lines
+described above. In brief mode, Craft Application routes worker output
+lines to the corresponding slot status line; unmarked output remains a
+global message above the block. In verbose mode, which has no slot block,
+marked lines are forwarded unchanged so each line keeps its slot
+attribution. Legacy negative markers such as ``<slot -1>`` are stripped and
+shown as ordinary global lines instead of reaching a slot.
+
+While a parent-process action runs (for example an overlay-touching
+action), craft-parts redirects the process's standard descriptors into a
+pump that prefixes everything with ``<slot 0>``. Answering those lines
+live would echo the terminal's own writes back into the pump, so Craft
+Application withholds them instead: in brief mode the main row only
+carries orchestrator dispatch messages and slot-0 output is dropped, and
+in verbose mode the lines are held back and written out when the parallel
+run ends, after the descriptors have been restored.
+
+Slot dispatch updates are not limited to brief mode: verbose output also
+receives a slot-tagged progress line with the latest dispatched action for
+each slot whenever the installed craft-cli supports slot progress.
 
 If the installed craft-cli version does not support slot progress, Craft
 Application falls back to a single progress line beginning with ``<slot N>``
-followed by a space for each dispatch.
+followed by a space for each dispatch. The ``set_slots`` and ``slot_done``
+calls are skipped as well when the installed craft-cli predates them.
 
 Failures
 --------

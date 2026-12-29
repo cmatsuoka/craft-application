@@ -470,6 +470,12 @@ class Application:
 
             self._slots = global_args.get("slots")
             self._parallel_policy = global_args.get("parallel_policy")
+            # Declare the slot range to craft-cli (slot 0 is the main slot).
+            # The emitter was initialized before argument parsing, and older
+            # craft-cli versions have no set_slots, so skip when unavailable.
+            set_slots = getattr(craft_cli.emit, "set_slots", None)
+            if set_slots is not None:
+                set_slots(self._get_parallel_slots() + 1)
 
             if global_args.get("version"):
                 craft_cli.emit.message(f"{self.app.name} {self.app.version}")

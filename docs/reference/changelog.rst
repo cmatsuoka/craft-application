@@ -31,14 +31,30 @@ Application
   are forwarded to managed builds. The slot count is independent of the
   ``parallel_build_count`` setting, which controls parallelism within a part's
   build.
-- Brief mode shows one progress line per active slot using the last dispatched
-  action message, and falls back to permanent ``<slot N>`` lines when the output
-  is not a terminal. Parallel action failures report the traceback path and
+- Brief mode shows a plain main line for parent-process orchestration above one
+  status line per active slot, numbered ``Slot 01``, ``Slot 02``, and so on.
+  Worker lines carry the current action message and the latest output line
+  routed from that slot; the main line carries orchestrator messages only, with
+  no slot label. Slot ``0`` is the parent process and worker slots start at one,
+  matching the ``<slot N>`` markers emitted by craft-parts. Non-terminal output
+  falls back to permanent ``Slot NN:`` lines indented by two spaces, without
+  ``<slot N>`` markers. Output captured while craft-parts has the process
+  descriptors redirected around parent-process actions is withheld to avoid an
+  echo feedback loop: dropped in brief mode, written out at the end of the run
+  in verbose mode. Parallel action failures report the traceback path and
   ``.parallel-logs`` directory.
 - Applications that override ``LifecycleService._exec`` can continue using the
   legacy per-action ``action_executor()`` loop; the default implementation
   preserves serial behaviour when ``--slots`` is omitted, set to ``1``, or used
   with a craft-parts version that does not support parallel execution.
+- Brief mode slot lines now animate with a braille spinner and elapsed-time
+  suffix while running, and show a check mark (or a cross when the run fails)
+  once the executor run ends: Craft Application declares the slot range with
+  the new craft-cli ``set_slots`` API and calls ``slot_done`` for every worker
+  slot. The main line has no slot label or status glyph and only shows an
+  elapsed-time counter, and legacy ``<slot -1>`` output markers are stripped
+  and shown as ordinary global lines. The new calls are skipped when the
+  installed craft-cli predates them.
 
 Services
 ========

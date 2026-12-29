@@ -399,7 +399,10 @@ def test_invalid_parallel_global_arguments(app, argv, message):
 
 
 @pytest.mark.usefixtures("emitter", "production_mode")
-def test_get_dispatcher_stores_parallel_global_args_before_configure(monkeypatch, app):
+def test_get_dispatcher_stores_parallel_global_args_before_configure(
+    monkeypatch, mocker, app
+):
+    mock_set_slots = mocker.patch.object(craft_cli.emit, "set_slots", create=True)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -416,6 +419,8 @@ def test_get_dispatcher_stores_parallel_global_args_before_configure(monkeypatch
     app._get_dispatcher()
 
     assert seen == {"slots": 3, "parallel_policy": "aggressive"}
+    # one line per slot plus the main slot (0)
+    mock_set_slots.assert_called_once_with(4)
 
 
 @pytest.mark.parametrize(

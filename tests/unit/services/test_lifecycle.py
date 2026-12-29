@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,7 +35,7 @@ from craft_application import errors, models, util
 from craft_application.errors import EmptyBuildPlanError, PartsLifecycleError
 from craft_application.services import lifecycle
 from craft_application.util import repositories
-from craft_cli import CraftError
+from craft_cli import CraftError, EmitterMode
 from craft_parts import (
     Action,
     ActionType,
@@ -626,13 +627,111 @@ def test_run_parallel(
     on_dispatch = executor.execute.call_args.kwargs["on_dispatch"]
     mock_progress = mocker.patch.object(lifecycle.emit, "progress")
     on_dispatch(1, 3)
-    mock_progress.assert_called_once_with("Building my-part", slot=3)
+    mock_progress.assert_called_once_with("Slot 03: Building my-part", slot=3)
     assert service._action_slots == {1: 3}
 
     on_dispatch(2, 1)
     assert service._action_slots == {1: 3, 2: 1}
-    on_dispatch(1, 0)
-    assert service._action_slots == {1: 0, 2: 1}
+    on_dispatch(1, 2)
+    assert service._action_slots == {1: 2, 2: 1}
+
+
+def test_run_parallel_brief_precreates_slot_lines_and_routes_output(
+    app_metadata,
+    fake_project,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    tmp_path,
+    mocker,
+):
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=2,
+        parallel_policy="aggressive",
+    )
+    service.setup()
+    actions = [
+        Action("my-part", Step.PULL),
+        Action("my-part", Step.BUILD),
+    ]
+    lcm: Any = service._lcm
+    lcm.plan.return_value = actions
+    executor = lcm.action_executor.return_value.__enter__.return_value
+    mock_progress = mocker.patch.object(lifecycle.emit, "progress")
+    mock_slot_done = mocker.patch.object(lifecycle.emit, "slot_done", create=True)
+    mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
+    mock_open_stream = mocker.patch.object(lifecycle.emit, "open_stream")
+    stream = mock_open_stream.return_value.__enter__.return_value
+
+    def execute(_actions, *, stdout, stderr, on_dispatch):
+        assert stdout is stderr
+        on_dispatch(1, 1)
+        stdout.write("<slot 1> compiling\n")
+        stdout.write("unmarked output\n")
+
+    executor.execute.side_effect = execute
+
+    service.run("build")
+
+    assert mock_progress.mock_calls == [
+        mock.call("Initializing lifecycle"),
+        mock.call("Orchestrating", slot=0),
+        mock.call("Slot 01:", slot=1),
+        mock.call("Slot 02:", slot=2),
+        mock.call("Slot 01: Building my-part", slot=1),
+        mock.call("Slot 01: Building my-part  compiling", slot=1),
+    ]
+    assert mock_slot_done.mock_calls == [mock.call(1, ok=True), mock.call(2, ok=True)]
+    # unmarked output reaches the underlying stream unchanged
+    stream.write.assert_any_call("unmarked output\n")
+
+
+def test_exec_parallel_marks_slots_failed_when_execute_raises(
+    app_metadata,
+    fake_project,
+    fake_services,
+    fake_platform,
+    fake_host_architecture,
+    tmp_path,
+    mocker,
+):
+    fake_services.get("build_plan").set_platforms(fake_platform)
+    skip_if_build_plan_empty(fake_services.get("build_plan"))
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=2,
+    )
+    service.setup()
+    actions = [Action("my-part", Step.PULL)]
+    lcm: Any = service._lcm
+    lcm.plan.return_value = actions
+    executor = lcm.action_executor.return_value.__enter__.return_value
+    mocker.patch.object(lifecycle.emit, "progress")
+    mock_slot_done = mocker.patch.object(lifecycle.emit, "slot_done", create=True)
+    mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
+    mocker.patch.object(lifecycle.emit, "open_stream")
+
+    def execute(_actions, *, stdout, stderr, on_dispatch):
+        raise RuntimeError("boom")
+
+    executor.execute.side_effect = execute
+
+    with pytest.raises(RuntimeError, match="boom"):
+        service.run("build")
+
+    assert mock_slot_done.mock_calls == [
+        mock.call(1, ok=False),
+        mock.call(2, ok=False),
+    ]
 
 
 def test_exec_serial_wraps_actions_in_open_stream(
@@ -736,8 +835,13 @@ def test_on_dispatch_falls_back_to_prefixed_progress_without_slot_api(
     on_dispatch(1, 3)
 
     assert progress_calls == ["<slot 3> Building my-part"]
+    on_dispatch(0, 0)
+    assert progress_calls == [
+        "<slot 3> Building my-part",
+        "<slot 0> Pulling my-part",
+    ]
     mock_verbose.assert_not_called()
-    assert service._action_slots == {1: 3}
+    assert service._action_slots == {1: 3, 0: 0}
 
 
 def test_override_exec_stays_serial(
@@ -1224,6 +1328,75 @@ def test_devel_base_no_error(fake_parts_lifecycle, build_plan_service, mocker):
 
     # Pass None as the step to ensure validation but skip the actual lifecycle run
     _ = fake_parts_lifecycle.run(None)
+
+
+def test_slot_output_router_routes_marked_lines_and_passes_others():
+    """Worker-slot output goes to the slot callback; other lines pass through.
+
+    Negative (legacy) markers are stripped and passed through as plain output.
+    Slot-0 lines are dropped: in brief mode the main row only shows dispatch
+    messages, and answering pumped output would feed the descriptor
+    redirection loop around parent-process actions.
+    """
+    raw = io.StringIO()
+    slot_lines: list[tuple[int, str]] = []
+    router = lifecycle._SlotOutputRouter(
+        raw, lambda slot, text: slot_lines.append((slot, text))
+    )
+
+    assert router.write(
+        "<slot -1> legacy\n<slot 0> orchestrator\n<slot 1> compiling\n"
+        "plain output\n<slot 2> link"
+    ) == len(
+        "<slot -1> legacy\n<slot 0> orchestrator\n<slot 1> compiling\n"
+        "plain output\n<slot 2> link"
+    )
+    router.flush()
+
+    assert slot_lines == [
+        (1, "compiling"),
+        (2, "link"),
+    ]
+    assert raw.getvalue() == "legacy\nplain output\n"
+
+
+def test_slot_output_router_keeps_markers_without_callback():
+    """Without a callback, marked lines keep their slot attribution prefix.
+
+    Only legacy negative markers are stripped before forwarding. Slot-0
+    lines are deferred until release_deferred(): craft-parts pumps them
+    while its descriptors are redirected, and forwarding them immediately
+    would echo back into the pump.
+    """
+    raw = io.StringIO()
+    router = lifecycle._SlotOutputRouter(raw, None)
+
+    router.write("<slot -1> legacy\n<slot 0> first\n<slot 1> second\n")
+    router.flush()
+
+    assert raw.getvalue() == "legacy\n<slot 1> second\n"
+
+    router.release_deferred()
+
+    assert raw.getvalue() == "legacy\n<slot 1> second\n<slot 0> first\n"
+
+
+def test_format_slot_status_uses_one_based_slot_numbers():
+    """Slot 0 is the plain orchestrator row; workers use ``Slot NN:`` labels."""
+    assert lifecycle.LifecycleService._format_slot_status(0) == ""
+    assert (
+        lifecycle.LifecycleService._format_slot_status(
+            0, "Overlaying alpha", output="applying"
+        )
+        == "Overlaying alpha  applying"
+    )
+    assert lifecycle.LifecycleService._format_slot_status(1) == "Slot 01:"
+    assert (
+        lifecycle.LifecycleService._format_slot_status(
+            2, "Building alpha", output="gcc"
+        )
+        == "Slot 02: Building alpha  gcc"
+    )
 
 
 class FooError(CraftError):

@@ -19,6 +19,9 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import os
+import re
+import threading
 import types
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 import craft_parts.errors as parts_errors
 import craft_platforms
 import distro
-from craft_cli import CraftError, emit
+from craft_cli import CraftError, EmitterMode, emit
 from craft_parts import (
     Action,
     ActionType,
@@ -129,6 +132,119 @@ def _progress_accepts_slot() -> bool:
     )
 
 
+_SLOT_OUTPUT_RE = re.compile(r"^<slot (-?\d+)> (.*)$")
+_MAIN_SLOT = 0
+
+
+class _SlotOutputRouter:
+    """Route slot-marked parallel output to slot status lines."""
+
+    encoding = "utf-8"
+
+    def __init__(
+        self,
+        stream: Any,  # noqa: ANN401
+        on_slot_output: Callable[[int, str], None] | None,
+    ) -> None:
+        self._stream = stream
+        self._fd = stream if isinstance(stream, int) else None
+        self._on_slot_output = on_slot_output
+        self._buffer = ""
+        # Slot-0 lines are held until the run ends; see _process_line.
+        self._deferred: list[str] = []
+        # craft-parts pumps stdout and stderr from separate threads into this
+        # router, so buffer mutation and raw writes must be serialized.
+        self._lock = threading.Lock()
+
+    def fileno(self) -> int:
+        """Return the underlying file descriptor."""
+        if self._fd is not None:
+            return self._fd
+        return self._stream.fileno()
+
+    def _write_raw(self, text: str) -> None:
+        if not text:
+            return
+        if self._fd is not None:
+            data = text.encode()
+            while data:
+                written = os.write(self._fd, data)
+                data = data[written:]
+        else:
+            self._stream.write(text)
+
+    def _process_line(self, line: str) -> None:
+        match = _SLOT_OUTPUT_RE.match(line)
+        if match:
+            slot = int(match.group(1))
+            content = match.group(2)
+            if slot < 0:
+                # Strip invalid (legacy negative) markers and show the content
+                # as an ordinary line.
+                self._write_raw(content + "\n")
+                return
+            if slot == _MAIN_SLOT:
+                # craft-parts pumps parent-process output while descriptors 1
+                # and 2 are redirected into the pump's own pipe, so anything
+                # written from here in response (a progress update or a pipe
+                # write that the craft-cli reader echoes back to fd 2) would be
+                # captured again and sustain a feedback loop. Defer the lines
+                # until release_deferred() runs after the executor restored
+                # the descriptors. In brief mode the main row only carries
+                # dispatch messages, so the output is dropped instead.
+                if self._on_slot_output is None:
+                    self._deferred.append(line)
+                return
+            if self._on_slot_output is not None:
+                self._on_slot_output(slot, content)
+                return
+            # No callback (verbose or non-slot craft-cli): keep the marker so
+            # each line retains its slot attribution.
+        self._write_raw(line + "\n")
+
+    def write(self, data: str) -> int:
+        """Buffer and route output written by craft-parts."""
+        with self._lock:
+            self._buffer += data
+            while "\n" in self._buffer:
+                line, self._buffer = self._buffer.split("\n", 1)
+                self._process_line(line)
+        return len(data)
+
+    def writelines(self, lines: Any) -> None:  # noqa: ANN401
+        """Write an iterable of lines."""
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        """Process any buffered partial line and flush the underlying stream.
+
+        Note that craft-parts' output sink calls this after every pumped
+        line, so deferred slot-0 lines must NOT be released here: they would
+        be written back into descriptors that are still redirected.
+        """
+        with self._lock:
+            if self._buffer:
+                line, self._buffer = self._buffer, ""
+                self._process_line(line)
+            if self._fd is None and hasattr(self._stream, "flush"):
+                self._stream.flush()
+
+    def release_deferred(self) -> None:
+        """Forward deferred slot-0 lines to the underlying stream.
+
+        Only call this after the executor has returned and craft-parts has
+        restored the descriptors it redirects around parent-process actions;
+        writing earlier would feed the pump its own output.
+        """
+        with self._lock:
+            if not self._deferred:
+                return
+            deferred, self._deferred = self._deferred, []
+            for deferred_line in deferred:
+                self._write_raw(deferred_line + "\n")
+
+
 class LifecycleService(base.AppService):
     """Create and manage the parts lifecycle.
 
@@ -162,6 +278,7 @@ class LifecycleService(base.AppService):
         self._parallel_policy = parallel_policy
         # Retain the latest dispatch assignment for diagnostics and slot reporting.
         self._action_slots: dict[int, int | None] = {}
+        self._slot_messages: dict[int, str] = {}
         self._manager_kwargs = lifecycle_kwargs
         self._lcm: LifecycleManager = None  # ty: ignore[invalid-assignment]
         self._requires_repack = False
@@ -441,6 +558,7 @@ class LifecycleService(base.AppService):
         Applications must override this method to handle errors before craft-application.
         """
         self._action_slots.clear()
+        self._slot_messages.clear()
         supports_parallel = self._supports_parallel_execution()
         with self._get_action_executor(supports_parallel=supports_parallel) as aex:
             if self._parallel_slots <= 1 or not supports_parallel:
@@ -450,13 +568,43 @@ class LifecycleService(base.AppService):
                     with emit.open_stream() as stream:
                         aex.execute(action, stdout=stream, stderr=stream)
             elif actions:
-                with emit.open_stream() as stream:
-                    aex.execute(
-                        actions,
-                        stdout=stream,
-                        stderr=stream,
-                        on_dispatch=self._report_dispatch(actions),
+                brief_slots = (
+                    emit.get_mode() == EmitterMode.BRIEF and _progress_accepts_slot()
+                )
+                if brief_slots:
+                    emit.progress(
+                        self._format_slot_status(_MAIN_SLOT, "Orchestrating"),
+                        slot=_MAIN_SLOT,
                     )
+                    for slot in range(1, self._parallel_slots + 1):
+                        emit.progress(self._format_slot_status(slot), slot=slot)
+                on_slot_output = self._update_slot_output if brief_slots else None
+                with emit.open_stream() as stream:
+                    output_stream = _SlotOutputRouter(stream, on_slot_output)
+                    run_completed = False
+                    try:
+                        aex.execute(
+                            actions,
+                            stdout=output_stream,
+                            stderr=output_stream,
+                            on_dispatch=self._report_dispatch(actions),
+                        )
+                        run_completed = True
+                    finally:
+                        # Release deferred output only now: execute()
+                        # returning means craft-parts has restored the
+                        # descriptors it redirects around parent-process
+                        # actions, so the lines can no longer echo back into
+                        # the pump.
+                        output_stream.flush()
+                        output_stream.release_deferred()
+                        # Show the final per-slot status glyphs: craft-parts
+                        # reports dispatch events only, so the end of the
+                        # executor run is the only completion signal available.
+                        # Slot lines are only pre-created in brief mode, so
+                        # done glyphs are only meaningful there as well.
+                        if brief_slots:
+                            self._mark_slots_done(ok=run_completed)
 
     def _supports_parallel_execution(self) -> bool:
         """Return whether the installed craft-parts supports parallel execution."""
@@ -481,6 +629,50 @@ class LifecycleService(base.AppService):
             prime_policy=self._parallel_policy,
         )
 
+    @staticmethod
+    def _format_slot_status(
+        slot: int, message: str = "", *, output: str | None = None
+    ) -> str:
+        """Format the status line for a parallel execution slot.
+
+        The main slot (0) renders as a plain serial-style message with no
+        label; worker slots are prefixed with ``Slot NN:``.
+        """
+        if slot <= _MAIN_SLOT:
+            text = message
+        else:
+            text = f"Slot {slot:02d}:"
+            if message:
+                text = f"{text} {message}"
+        if output:
+            text = f"{text}  {output}" if text else output
+        return text
+
+    def _update_slot_output(self, slot: int, content: str) -> None:
+        """Update a slot's status line with output produced by its action."""
+        if not content:
+            return
+        message = self._slot_messages.get(slot, "")
+        emit.progress(
+            self._format_slot_status(slot, message, output=content),
+            slot=slot,
+        )
+
+    def _mark_slots_done(self, *, ok: bool) -> None:
+        """Show the final status glyph on each worker slot line.
+
+        craft-parts reports dispatch events but no completion events, so the end
+        of the executor run is the closest completion signal: every worker slot
+        gets a check mark when the run succeeded and a cross otherwise. Requires
+        ``emit.slot_done`` (a craft-cli with per-slot status glyphs); older
+        versions are skipped. The main slot has no status glyph and is skipped.
+        """
+        slot_done = getattr(emit, "slot_done", None)
+        if slot_done is None:
+            return
+        for slot in range(1, self._parallel_slots + 1):
+            slot_done(slot, ok=ok)
+
     def _report_dispatch(
         self,
         actions: list[Action],
@@ -491,8 +683,9 @@ class LifecycleService(base.AppService):
             if slot is None:
                 emit.progress(message)
                 return
+            self._slot_messages[slot] = message
             if _progress_accepts_slot():
-                emit.progress(message, slot=slot)
+                emit.progress(self._format_slot_status(slot, message), slot=slot)
             else:
                 emit.progress(f"<slot {slot}> {message}")
 
