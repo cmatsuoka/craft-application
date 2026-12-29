@@ -33,9 +33,10 @@ Application
   build.
 - Brief mode shows a plain main line for parent-process orchestration above one
   status line per active slot, numbered ``Slot 01``, ``Slot 02``, and so on.
-  Worker lines carry the current action message and the latest output line
-  routed from that slot; the main line carries orchestrator messages only, with
-  no slot label. Slot ``0`` is the parent process and worker slots start at one,
+  Worker lines carry the current action message; when completion callbacks are
+  unavailable, they also show the latest output line routed from that slot. The
+  main line carries orchestrator messages only, with no slot label. Slot ``0``
+  is the parent process and worker slots start at one,
   matching the ``<slot N>`` markers emitted by craft-parts. Non-terminal output
   falls back to permanent ``Slot NN:`` lines indented by two spaces, without
   ``<slot N>`` markers. Output captured while craft-parts has the process
@@ -56,9 +57,11 @@ Application
   elapsed-time counter, and legacy ``<slot -1>`` output markers are stripped
   and shown as ordinary global lines. The new calls are skipped when the
   installed craft-cli predates them.
-- Show ``Running parts lifecycle`` on the main line when no parent action is
+- Show ``Running the parts lifecycle`` on the main line when no parent action is
   active, restore it when parent actions finish, and remove the slot block when
   lifecycle execution ends.
+- Keep replayed worker output in the log when completion callbacks are available,
+  so it cannot reactivate a finished slot or overwrite a later action.
 
 Services
 ========

@@ -580,9 +580,14 @@ class LifecycleService(base.AppService):
                         emit.progress(self._format_slot_status(slot), slot=slot)
                         self._set_slot_done(slot, ok=True)
                 supports_completion = self._supports_completion(aex)
-                # Brief mode shows worker output on the slot line; verbose
-                # mode scrolls it through the stream like serial execution.
-                on_slot_output = self._update_slot_output if brief_slots else None
+                # Worker output is replayed in plan order after completion and
+                # carries a slot number but no action identity.  It must not
+                # reactivate a completed slot or overwrite a later action.
+                # Keep it in the log; verbose mode still displays the stream.
+                if brief_slots and supports_completion:
+                    on_slot_output = self._log_slot_output
+                else:
+                    on_slot_output = self._update_slot_output if brief_slots else None
                 with contextlib.ExitStack() as stack:
                     if brief_slots:
                         clear_slot_block = getattr(emit, "clear_slot_block", None)
@@ -653,7 +658,7 @@ class LifecycleService(base.AppService):
 
     def _main_status(self) -> str:
         """Return the placeholder shown on the main row when idle."""
-        return "Running parts lifecycle"
+        return "Running the parts lifecycle"
 
     def _supports_parallel_execution(self) -> bool:
         """Return whether the installed craft-parts supports parallel execution."""
@@ -718,6 +723,11 @@ class LifecycleService(base.AppService):
             self._format_slot_status(slot, message, output=content),
             slot=slot,
         )
+
+    @staticmethod
+    def _log_slot_output(slot: int, content: str) -> None:
+        """Log replayed worker output without changing a slot's current status."""
+        emit.verbose(f"<slot {slot}> {content}")
 
     @staticmethod
     def _set_slot_done(slot: int, *, ok: bool) -> None:

@@ -681,7 +681,7 @@ def test_run_parallel_brief_precreates_slot_lines_and_routes_output(
 
     assert mock_progress.mock_calls == [
         mock.call("Initializing lifecycle"),
-        mock.call("Running parts lifecycle", slot=0),
+        mock.call("Running the parts lifecycle", slot=0),
         mock.call("Slot 01:", slot=1),
         mock.call("Slot 02:", slot=2),
         mock.call("Slot 01: Building my-part", slot=1),
@@ -760,6 +760,7 @@ def test_exec_parallel_completion_and_delayed_output(
     actions = [Action("a", Step.BUILD), Action("b", Step.BUILD)]
     progress = mocker.patch.object(lifecycle.emit, "progress")
     done = mocker.patch.object(lifecycle.emit, "slot_done", create=True)
+    verbose = mocker.patch.object(lifecycle.emit, "verbose")
     mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
     mocker.patch.object(lifecycle.emit, "open_stream")
 
@@ -791,7 +792,62 @@ def test_exec_parallel_completion_and_delayed_output(
     assert mock.call("Slot 01: Building b", slot=1) in progress.mock_calls
     assert (
         mock.call("Slot 01: Building b  delayed output from a", slot=1)
-        in progress.mock_calls
+        not in progress.mock_calls
+    )
+    verbose.assert_any_call("<slot 1> delayed output from a")
+
+
+def test_completed_pull_stays_done_when_output_is_replayed(
+    app_metadata, fake_services, tmp_path, mocker
+):
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path,
+        cache_dir=tmp_path,
+        parallel_slots=2,
+    )
+    service.setup()
+    lcm: Any = service._lcm
+    executor = lcm.action_executor.return_value.__enter__.return_value
+    actions = [
+        Action("python-runtime", Step.PULL),
+        Action("python-runtime", Step.BUILD),
+    ]
+    events = []
+    mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
+    mocker.patch.object(lifecycle.emit, "open_stream")
+    mocker.patch.object(lifecycle.emit, "clear_slot_block", create=True)
+    mocker.patch.object(lifecycle.emit, "verbose")
+    mocker.patch.object(
+        lifecycle.emit,
+        "progress",
+        side_effect=lambda *a, **k: events.append(("progress", a, k)),
+    )
+    mocker.patch.object(
+        lifecycle.emit,
+        "slot_done",
+        side_effect=lambda *a, **k: events.append(("done", a, k)),
+        create=True,
+    )
+
+    def execute(_actions, *, stdout, stderr, on_dispatch, on_complete):
+        on_dispatch(0, 2)
+        on_complete(0, 2, True)  # noqa: FBT003
+        on_dispatch(1, 1)
+        stdout.write("<slot 2> replayed pull output\n")
+        on_complete(1, 1, True)  # noqa: FBT003
+
+    executor.execute = execute
+    service._exec(actions)
+    pull = events.index(("progress", ("Slot 02: Pulling python-runtime",), {"slot": 2}))
+    completed = events.index(("done", (2,), {"ok": True}), pull)
+    assert ("progress", ("Slot 01: Building python-runtime",), {"slot": 1}) in events[
+        completed:
+    ]
+    assert not any(
+        event[0] == "progress" and event[2].get("slot") == 2
+        for event in events[completed + 1 :]
     )
 
 
@@ -847,18 +903,19 @@ def test_parallel_main_status_and_clear_after_completion(
             service._exec(actions)
     else:
         service._exec(actions)
-    assert ("progress", ("Running parts lifecycle",), {"slot": 0}) in events
+    assert ("progress", ("Running the parts lifecycle",), {"slot": 0}) in events
     parent = events.index(("progress", ("Staging dependency",), {"slot": 0}))
     assert events[parent + 1] == (
         "progress",
-        ("Running parts lifecycle",),
+        ("Running the parts lifecycle",),
         {"slot": 0},
     )
     assert ("done", (1,), {"ok": not fail}) in events
-    late = events.index(
-        ("progress", ("Slot 01: Building app  late output",), {"slot": 1})
-    )
-    assert ("done", (1,), {"ok": not fail}) in events[late + 1 :]
+    assert (
+        "progress",
+        ("Slot 01: Building app  late output",),
+        {"slot": 1},
+    ) not in events
     assert events[-1] == ("clear",)
 
 

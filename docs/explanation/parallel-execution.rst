@@ -84,13 +84,14 @@ rendered as a pinned block at the bottom of the terminal with one status
 line per slot. Craft-parts reserves slot ``0`` for the parent process and
 numbers worker slots starting at one, so slot ``0`` is the main
 orchestrator row and ``Slot 01`` is worker slot ``1``. The main row shows
-``Running parts lifecycle`` when no parent action is running and the current
+``Running the parts lifecycle`` when no parent action is running and the current
 parent action otherwise, with no slot label or status glyph, and ends with an
 elapsed-time counter while an action is running, for example
-``Staging a (12.3s)``. Each worker row shows the most
-recently dispatched action for that slot followed by the latest output
-line produced by the action, starts with an animated braille
-spinner while the action is running, and ends with its elapsed time, for example
+``Staging a (12.3s)``. Each worker row shows the most recently dispatched
+action for that slot. With older craft-parts versions that do not report
+completion, it also shows the latest output line produced by the action. The
+row starts with an animated braille spinner while the action is running and
+ends with its elapsed time, for example
 ``⠋ Slot 01: Pulling a (5.2s)``. Rows are ordered by slot number, which
 keeps the main row pinned above the worker rows. With a craft-parts version
 that reports action completion, Craft Application marks each worker slot as
@@ -113,9 +114,12 @@ Craft-parts prefixes captured parallel action output lines with
 ``<slot N>``, where slot ``0`` identifies the parent process and slots
 ``1`` and up identify worker slots. Markers appear only in raw (debug) and
 verbose output; brief output uses the slot block or the permanent lines
-described above. In brief mode, Craft Application routes worker output
-lines to the corresponding slot status line; unmarked output remains a
-global message above the block. In verbose mode, which has no slot block,
+described above. When craft-parts reports completion, captured worker output is
+replayed after the action finishes and recorded in the log rather than changing
+a slot that may already be finished or reused. With older craft-parts versions,
+brief mode routes worker output lines to the corresponding slot status line;
+unmarked output remains a global message above the block. In verbose mode,
+which has no slot block,
 marked lines are forwarded unchanged so each line keeps its slot
 attribution. Legacy negative markers such as ``<slot -1>`` are stripped and
 shown as ordinary global lines instead of reaching a slot.
