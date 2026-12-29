@@ -56,6 +56,9 @@ Application
   elapsed-time counter, and legacy ``<slot -1>`` output markers are stripped
   and shown as ordinary global lines. The new calls are skipped when the
   installed craft-cli predates them.
+- Show ``Running parts lifecycle`` on the main line when no parent action is
+  active, restore it when parent actions finish, and remove the slot block when
+  lifecycle execution ends.
 
 Services
 ========

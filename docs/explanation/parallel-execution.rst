@@ -84,9 +84,10 @@ rendered as a pinned block at the bottom of the terminal with one status
 line per slot. Craft-parts reserves slot ``0`` for the parent process and
 numbers worker slots starting at one, so slot ``0`` is the main
 orchestrator row and ``Slot 01`` is worker slot ``1``. The main row shows
-plain orchestrator messages like serial output, with no slot label or
-status glyph, and ends with an elapsed-time counter while an action is
-running, for example ``Staging a (12.3s)``. Each worker row shows the most
+``Running parts lifecycle`` when no parent action is running and the current
+parent action otherwise, with no slot label or status glyph, and ends with an
+elapsed-time counter while an action is running, for example
+``Staging a (12.3s)``. Each worker row shows the most
 recently dispatched action for that slot followed by the latest output
 line produced by the action, starts with an animated braille
 spinner while the action is running, and ends with its elapsed time, for example
@@ -94,16 +95,17 @@ spinner while the action is running, and ends with its elapsed time, for example
 keeps the main row pinned above the worker rows. With a craft-parts version
 that reports action completion, Craft Application marks each worker slot as
 finished through craft-cli's ``slot_done`` API. The line keeps its last
-message and shows a check mark or cross until the slot is reused. With older
-craft-parts versions, all worker slots are marked when the run ends; older
+message and shows a check mark or cross until the slot is reused. When the
+lifecycle ends, the block is removed before subsequent messages are displayed.
+With older craft-parts versions, all worker slots are marked when the run ends; older
 craft-cli versions without ``slot_done`` show no glyphs. The busy spinner is
 stopped while the slot block is active so it does not overwrite slot lines. Ephemeral
 messages without a slot occupy a temporary line above the block. Permanent
 messages print above the block and the block is redrawn below them.
 
 When the output stream is not a terminal, brief mode writes permanent
-lines instead of a pinned block: worker lines are indented by two spaces
-(for example, ``  Slot 01: Pulling a``), the main row starts at the first column, and
+lines instead of a pinned block: worker lines such as ``Slot 01: Pulling a``
+are indented by two spaces, the main row starts at the first column, and
 there are no status glyphs or ``<slot N>`` markers. A terminal that does
 not support ANSI escape sequences gets the same permanent lines.
 

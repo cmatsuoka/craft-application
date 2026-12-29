@@ -552,7 +552,7 @@ class LifecycleService(base.AppService):
         except Exception as err:
             raise errors.PartsLifecycleError(f"Unknown error: {str(err)}") from err
 
-    def _exec(self, actions: list[Action]) -> None:
+    def _exec(self, actions: list[Action]) -> None:  # noqa: PLR0912, PLR0915
         """Execute actions of the lifecycle.
 
         Applications must override this method to handle errors before craft-application.
@@ -573,7 +573,7 @@ class LifecycleService(base.AppService):
                 )
                 if brief_slots:
                     emit.progress(
-                        self._format_slot_status(_MAIN_SLOT, "Orchestrating"),
+                        self._format_slot_status(_MAIN_SLOT, self._main_status()),
                         slot=_MAIN_SLOT,
                     )
                     for slot in range(1, self._parallel_slots + 1):
@@ -583,20 +583,39 @@ class LifecycleService(base.AppService):
                 # Brief mode shows worker output on the slot line; verbose
                 # mode scrolls it through the stream like serial execution.
                 on_slot_output = self._update_slot_output if brief_slots else None
-                with emit.open_stream() as stream:
+                with contextlib.ExitStack() as stack:
+                    if brief_slots:
+                        clear_slot_block = getattr(emit, "clear_slot_block", None)
+                        if clear_slot_block is not None:
+                            stack.callback(clear_slot_block)
+                    stream = stack.enter_context(emit.open_stream())
                     output_stream = _SlotOutputRouter(stream, on_slot_output)
                     run_completed = False
                     active_slots: set[int] = set()
+                    slot_results: dict[int, bool] = {}
                     report_dispatch = self._report_dispatch(actions)
+                    main_busy = False
 
                     def on_dispatch(index: int, slot: int | None) -> None:
-                        if slot is not None and slot > _MAIN_SLOT:
+                        nonlocal main_busy
+                        if slot == _MAIN_SLOT:
+                            main_busy = True
+                        elif slot is not None and slot > _MAIN_SLOT:
                             active_slots.add(slot)
+                            slot_results.pop(slot, None)
+                            if brief_slots and main_busy:
+                                emit.progress(self._main_status(), slot=_MAIN_SLOT)
+                                main_busy = False
                         report_dispatch(index, slot)
 
                     def on_complete(_index: int, slot: int | None, ok: bool) -> None:  # noqa: FBT001
-                        if slot is not None and slot > _MAIN_SLOT:
+                        nonlocal main_busy
+                        if slot == _MAIN_SLOT and brief_slots:
+                            emit.progress(self._main_status(), slot=_MAIN_SLOT)
+                            main_busy = False
+                        elif slot is not None and slot > _MAIN_SLOT:
                             active_slots.discard(slot)
+                            slot_results[slot] = ok
                             if brief_slots:
                                 self._set_slot_done(slot, ok=ok)
 
@@ -616,15 +635,25 @@ class LifecycleService(base.AppService):
                         # descriptors it redirects around parent-process
                         # actions, so the lines can no longer echo back into
                         # the pump.
-                        output_stream.flush()
-                        output_stream.release_deferred()
-                        if brief_slots:
-                            self._set_slot_done(_MAIN_SLOT, ok=run_completed)
-                            if supports_completion:
-                                for slot in active_slots:
-                                    self._set_slot_done(slot, ok=False)
-                            else:
-                                self._mark_slots_done(ok=run_completed)
+                        try:
+                            output_stream.flush()
+                            output_stream.release_deferred()
+                        finally:
+                            if brief_slots:
+                                self._set_slot_done(_MAIN_SLOT, ok=run_completed)
+                                if supports_completion:
+                                    for slot in range(1, self._parallel_slots + 1):
+                                        ok = slot_results.get(
+                                            slot,
+                                            run_completed or slot not in active_slots,
+                                        )
+                                        self._set_slot_done(slot, ok=ok)
+                                else:
+                                    self._mark_slots_done(ok=run_completed)
+
+    def _main_status(self) -> str:
+        """Return the placeholder shown on the main row when idle."""
+        return "Running parts lifecycle"
 
     def _supports_parallel_execution(self) -> bool:
         """Return whether the installed craft-parts supports parallel execution."""

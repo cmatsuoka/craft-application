@@ -681,7 +681,7 @@ def test_run_parallel_brief_precreates_slot_lines_and_routes_output(
 
     assert mock_progress.mock_calls == [
         mock.call("Initializing lifecycle"),
-        mock.call("Orchestrating", slot=0),
+        mock.call("Running parts lifecycle", slot=0),
         mock.call("Slot 01:", slot=1),
         mock.call("Slot 02:", slot=2),
         mock.call("Slot 01: Building my-part", slot=1),
@@ -785,12 +785,81 @@ def test_exec_parallel_completion_and_delayed_output(
         mock.call(1, ok=True),
         mock.call(1, ok=not fail),
         mock.call(0, ok=not fail),
+        mock.call(1, ok=not fail),
+        mock.call(2, ok=True),
     ]
     assert mock.call("Slot 01: Building b", slot=1) in progress.mock_calls
     assert (
         mock.call("Slot 01: Building b  delayed output from a", slot=1)
         in progress.mock_calls
     )
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_parallel_main_status_and_clear_after_completion(
+    app_metadata, fake_services, tmp_path, mocker, fail
+):
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path,
+        cache_dir=tmp_path,
+        parallel_slots=2,
+    )
+    service.setup()
+    lcm: Any = service._lcm
+    executor = lcm.action_executor.return_value.__enter__.return_value
+    events = []
+    mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
+    mocker.patch.object(lifecycle.emit, "open_stream")
+    mocker.patch.object(
+        lifecycle.emit,
+        "progress",
+        side_effect=lambda *a, **k: events.append(("progress", a, k)),
+    )
+    mocker.patch.object(
+        lifecycle.emit,
+        "slot_done",
+        side_effect=lambda *a, **k: events.append(("done", a, k)),
+        create=True,
+    )
+    mocker.patch.object(
+        lifecycle.emit,
+        "clear_slot_block",
+        side_effect=lambda: events.append(("clear",)),
+        create=True,
+    )
+    actions = [Action("dependency", Step.STAGE), Action("app", Step.BUILD)]
+
+    def execute(_actions, *, stdout, stderr, on_dispatch, on_complete):
+        on_dispatch(0, 0)
+        on_complete(0, 0, True)  # noqa: FBT003
+        on_dispatch(1, 1)
+        on_complete(1, 1, not fail)
+        # Output replayed after completion can reactivate the slot line.
+        stdout.write("<slot 1> late output\n")
+        if fail:
+            raise RuntimeError("failed")
+
+    executor.execute = execute
+    if fail:
+        with pytest.raises(RuntimeError, match="failed"):
+            service._exec(actions)
+    else:
+        service._exec(actions)
+    assert ("progress", ("Running parts lifecycle",), {"slot": 0}) in events
+    parent = events.index(("progress", ("Staging dependency",), {"slot": 0}))
+    assert events[parent + 1] == (
+        "progress",
+        ("Running parts lifecycle",),
+        {"slot": 0},
+    )
+    assert ("done", (1,), {"ok": not fail}) in events
+    late = events.index(
+        ("progress", ("Slot 01: Building app  late output",), {"slot": 1})
+    )
+    assert ("done", (1,), {"ok": not fail}) in events[late + 1 :]
+    assert events[-1] == ("clear",)
 
 
 def test_exec_serial_wraps_actions_in_open_stream(

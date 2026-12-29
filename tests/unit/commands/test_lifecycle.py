@@ -835,6 +835,7 @@ def test_shell_pack(
 
     # Must run the lifecycle
     mock_lifecycle_run.assert_called_once_with(step_name="prime")
+    assert fake_services.lifecycle._main_status() == "Running parts lifecycle"
 
     # Must call the shell instead of packing
     bash_calls = [
