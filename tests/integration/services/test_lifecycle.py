@@ -15,6 +15,7 @@
 # with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Integration tests for parts lifecycle."""
 
+import inspect
 import multiprocessing
 import os
 import re
@@ -31,6 +32,7 @@ import pytest_check
 from craft_application.services.lifecycle import LifecycleService
 from craft_application.util import yaml
 from craft_parts import callbacks
+from craft_parts.executor import ExecutionContext
 from craft_parts.plugins import plugins
 from craft_parts.plugins.nil_plugin import NilPlugin
 
@@ -366,6 +368,55 @@ def test_parallel_differential_comparison_detects_mismatch(tmp_path):
         allow_parallel_extras=False,
     )
     assert any("output marker sequences differ" in problem for problem in problems)
+
+
+@pytest.mark.skipif(
+    SlotExecutor is None
+    or "fork" not in multiprocessing.get_all_start_methods()
+    or "on_complete" not in inspect.signature(ExecutionContext.execute).parameters,
+    reason="parallel completion requires craft-parts completion callbacks and fork",
+)
+def test_parallel_brief_completion_with_real_executor(
+    app_metadata,
+    fake_project,
+    fake_services,
+    tmp_path,
+    build_plan_service,
+    monkeypatch,
+    mocker,
+    request,
+):
+    monkeypatch.setattr(sys, "stdout", sys.__stdout__)
+    monkeypatch.setattr(sys, "stderr", sys.__stderr__)
+    request.addfinalizer(callbacks.unregister_all)
+    fake_services.get("project").set(fake_project)
+    fake_project.parts = _SCENARIOS["independent"]
+    build_plan_service.setup()
+    build_plan_service.set_platforms("s390x")
+    service = LifecycleService(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path / "work",
+        cache_dir=tmp_path / "cache",
+        parallel_slots=2,
+    )
+    service.setup()
+    craft_cli.emit.init(
+        craft_cli.EmitterMode.BRIEF,
+        "testcraft",
+        "hi",
+        log_filepath=tmp_path / "emitter.log",
+    )
+    done = mocker.spy(craft_cli.emit, "slot_done")
+    try:
+        service.run("build")
+        worker_calls = [call for call in done.call_args_list if call.args[0] in (1, 2)]
+        # Only the two idle slot calls happen up front; extra worker calls come
+        # from action completion callbacks.
+        assert len(worker_calls) > 2
+        assert all(call.kwargs["ok"] for call in done.call_args_list)
+    finally:
+        craft_cli.emit.ended_ok()
 
 
 @pytest.mark.parametrize(

@@ -48,10 +48,11 @@ Application
   preserves serial behaviour when ``--slots`` is omitted, set to ``1``, or used
   with a craft-parts version that does not support parallel execution.
 - Brief mode slot lines now animate with a braille spinner and elapsed-time
-  suffix while running, and show a check mark (or a cross when the run fails)
-  once the executor run ends: Craft Application declares the slot range with
-  the new craft-cli ``set_slots`` API and calls ``slot_done`` for every worker
-  slot. The main line has no slot label or status glyph and only shows an
+  suffix while running, and show a check mark or cross when the action finishes
+  if craft-parts supports completion callbacks. With older craft-parts versions,
+  status is updated when the executor run ends. Craft Application declares the
+  slot range with ``set_slots`` and calls ``slot_done`` for worker slots.
+  The main line has no slot label or status glyph and only shows an
   elapsed-time counter, and legacy ``<slot -1>`` output markers are stripped
   and shown as ordinary global lines. The new calls are skipped when the
   installed craft-cli predates them.

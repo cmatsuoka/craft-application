@@ -687,7 +687,13 @@ def test_run_parallel_brief_precreates_slot_lines_and_routes_output(
         mock.call("Slot 01: Building my-part", slot=1),
         mock.call("Slot 01: Building my-part  compiling", slot=1),
     ]
-    assert mock_slot_done.mock_calls == [mock.call(1, ok=True), mock.call(2, ok=True)]
+    assert mock_slot_done.mock_calls == [
+        mock.call(1, ok=True),
+        mock.call(2, ok=True),
+        mock.call(0, ok=True),
+        mock.call(1, ok=True),
+        mock.call(2, ok=True),
+    ]
     # unmarked output reaches the underlying stream unchanged
     stream.write.assert_any_call("unmarked output\n")
 
@@ -729,9 +735,62 @@ def test_exec_parallel_marks_slots_failed_when_execute_raises(
         service.run("build")
 
     assert mock_slot_done.mock_calls == [
+        mock.call(1, ok=True),
+        mock.call(2, ok=True),
+        mock.call(0, ok=False),
         mock.call(1, ok=False),
         mock.call(2, ok=False),
     ]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_exec_parallel_completion_and_delayed_output(
+    app_metadata, fake_services, tmp_path, mocker, fail
+):
+    service = FakePartsLifecycle(
+        app_metadata,
+        fake_services,
+        work_dir=tmp_path,
+        cache_dir=tmp_path,
+        parallel_slots=2,
+    )
+    service.setup()
+    lcm: Any = service._lcm
+    executor = lcm.action_executor.return_value.__enter__.return_value
+    actions = [Action("a", Step.BUILD), Action("b", Step.BUILD)]
+    progress = mocker.patch.object(lifecycle.emit, "progress")
+    done = mocker.patch.object(lifecycle.emit, "slot_done", create=True)
+    mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
+    mocker.patch.object(lifecycle.emit, "open_stream")
+
+    def execute(_actions, *, stdout, stderr, on_dispatch, on_complete):
+        on_dispatch(0, 1)
+        on_complete(0, 1, True)  # noqa: FBT003
+        on_dispatch(1, 1)
+        stdout.write("<slot 1> delayed output from a\n")
+        on_complete(1, 1, not fail)
+        if fail:
+            raise RuntimeError("action failed")
+
+    executor.execute = execute
+    if fail:
+        with pytest.raises(RuntimeError, match="action failed"):
+            service._exec(actions)
+    else:
+        service._exec(actions)
+
+    assert done.mock_calls == [
+        mock.call(1, ok=True),
+        mock.call(2, ok=True),
+        mock.call(1, ok=True),
+        mock.call(1, ok=not fail),
+        mock.call(0, ok=not fail),
+    ]
+    assert mock.call("Slot 01: Building b", slot=1) in progress.mock_calls
+    assert (
+        mock.call("Slot 01: Building b  delayed output from a", slot=1)
+        in progress.mock_calls
+    )
 
 
 def test_exec_serial_wraps_actions_in_open_stream(

@@ -1065,8 +1065,8 @@ wheels = [
 
 [[package]]
 name = "craft-parts"
-version = "2.38.0.post44+g6480808f"
-source = { git = "https://github.com/cmatsuoka/craft-parts?branch=experimental%2Fparallel-slots#6480808fafed8382f5f8f77048aa66e32d5cb80d" }
+version = "2.38.0.post45+gb8acc255"
+source = { git = "https://github.com/cmatsuoka/craft-parts?branch=experimental%2Fparallel-slots#b8acc255fcad42c387a1c7c3c2c39c3318f6625d" }
 dependencies = [
     { name = "lxml" },
     { name = "pydantic" },

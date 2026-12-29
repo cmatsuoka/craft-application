@@ -88,23 +88,22 @@ plain orchestrator messages like serial output, with no slot label or
 status glyph, and ends with an elapsed-time counter while an action is
 running, for example ``Staging a (12.3s)``. Each worker row shows the most
 recently dispatched action for that slot followed by the latest output
-line produced by the action, starts with an animated braille spinner, and
-ends with the elapsed time of the current action, for example
+line produced by the action, starts with an animated braille
+spinner while the action is running, and ends with its elapsed time, for example
 ``⠋ Slot 01: Pulling a (5.2s)``. Rows are ordered by slot number, which
-keeps the main row pinned above the worker rows. When the parallel run
-ends, Craft Application marks every worker slot as finished through
-craft-cli's ``slot_done`` API: each line keeps its last message and shows a
-check mark, or a cross when the run failed, until the block ends.
-Craft-parts reports dispatch events, not completion events, so completion
-is inferred from the executor run finishing or raising; older craft-cli
-versions without the API show no glyphs. The busy spinner is stopped while
-the slot block is active so it does not overwrite slot lines. Ephemeral
+keeps the main row pinned above the worker rows. With a craft-parts version
+that reports action completion, Craft Application marks each worker slot as
+finished through craft-cli's ``slot_done`` API. The line keeps its last
+message and shows a check mark or cross until the slot is reused. With older
+craft-parts versions, all worker slots are marked when the run ends; older
+craft-cli versions without ``slot_done`` show no glyphs. The busy spinner is
+stopped while the slot block is active so it does not overwrite slot lines. Ephemeral
 messages without a slot occupy a temporary line above the block. Permanent
 messages print above the block and the block is redrawn below them.
 
 When the output stream is not a terminal, brief mode writes permanent
 lines instead of a pinned block: worker lines are indented by two spaces
-(``  Slot 01: Pulling a``), the main row starts at the first column, and
+(for example, ``  Slot 01: Pulling a``), the main row starts at the first column, and
 there are no status glyphs or ``<slot N>`` markers. A terminal that does
 not support ANSI escape sequences gets the same permanent lines.
 

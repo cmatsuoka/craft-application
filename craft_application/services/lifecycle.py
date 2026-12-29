@@ -578,17 +578,37 @@ class LifecycleService(base.AppService):
                     )
                     for slot in range(1, self._parallel_slots + 1):
                         emit.progress(self._format_slot_status(slot), slot=slot)
+                        self._set_slot_done(slot, ok=True)
+                supports_completion = self._supports_completion(aex)
+                # Brief mode shows worker output on the slot line; verbose
+                # mode scrolls it through the stream like serial execution.
                 on_slot_output = self._update_slot_output if brief_slots else None
                 with emit.open_stream() as stream:
                     output_stream = _SlotOutputRouter(stream, on_slot_output)
                     run_completed = False
+                    active_slots: set[int] = set()
+                    report_dispatch = self._report_dispatch(actions)
+
+                    def on_dispatch(index: int, slot: int | None) -> None:
+                        if slot is not None and slot > _MAIN_SLOT:
+                            active_slots.add(slot)
+                        report_dispatch(index, slot)
+
+                    def on_complete(_index: int, slot: int | None, ok: bool) -> None:  # noqa: FBT001
+                        if slot is not None and slot > _MAIN_SLOT:
+                            active_slots.discard(slot)
+                            if brief_slots:
+                                self._set_slot_done(slot, ok=ok)
+
                     try:
-                        aex.execute(
-                            actions,
-                            stdout=output_stream,
-                            stderr=output_stream,
-                            on_dispatch=self._report_dispatch(actions),
-                        )
+                        execute_kwargs = {
+                            "stdout": output_stream,
+                            "stderr": output_stream,
+                            "on_dispatch": on_dispatch,
+                        }
+                        if supports_completion:
+                            execute_kwargs["on_complete"] = on_complete
+                        aex.execute(actions, **execute_kwargs)
                         run_completed = True
                     finally:
                         # Release deferred output only now: execute()
@@ -598,13 +618,13 @@ class LifecycleService(base.AppService):
                         # the pump.
                         output_stream.flush()
                         output_stream.release_deferred()
-                        # Show the final per-slot status glyphs: craft-parts
-                        # reports dispatch events only, so the end of the
-                        # executor run is the only completion signal available.
-                        # Slot lines are only pre-created in brief mode, so
-                        # done glyphs are only meaningful there as well.
                         if brief_slots:
-                            self._mark_slots_done(ok=run_completed)
+                            self._set_slot_done(_MAIN_SLOT, ok=run_completed)
+                            if supports_completion:
+                                for slot in active_slots:
+                                    self._set_slot_done(slot, ok=False)
+                            else:
+                                self._mark_slots_done(ok=run_completed)
 
     def _supports_parallel_execution(self) -> bool:
         """Return whether the installed craft-parts supports parallel execution."""
@@ -618,6 +638,18 @@ class LifecycleService(base.AppService):
             return False
 
         return {"slots", "overlay_policy", "prime_policy"}.issubset(parameters)
+
+    @staticmethod
+    def _supports_completion(action_executor: object) -> bool:
+        """Return whether the action executor exposes completion callbacks."""
+        execute = getattr(action_executor, "execute", None)
+        if not callable(execute):
+            return False
+        try:
+            parameters = inspect.signature(execute).parameters
+        except (TypeError, ValueError):
+            return False
+        return "on_complete" in parameters
 
     def _get_action_executor(self, *, supports_parallel: bool) -> Any:  # noqa: ANN401
         """Get an action executor compatible with the installed craft-parts."""
@@ -658,20 +690,24 @@ class LifecycleService(base.AppService):
             slot=slot,
         )
 
+    @staticmethod
+    def _set_slot_done(slot: int, *, ok: bool) -> None:
+        slot_done = getattr(emit, "slot_done", None)
+        if slot_done is not None:
+            slot_done(slot, ok=ok)
+
     def _mark_slots_done(self, *, ok: bool) -> None:
         """Show the final status glyph on each worker slot line.
 
-        craft-parts reports dispatch events but no completion events, so the end
-        of the executor run is the closest completion signal: every worker slot
-        gets a check mark when the run succeeded and a cross otherwise. Requires
-        ``emit.slot_done`` (a craft-cli with per-slot status glyphs); older
-        versions are skipped. The main slot has no status glyph and is skipped.
+        This is the fallback for craft-parts versions that report dispatch events
+        but no completion events: the end of the executor run is the closest
+        completion signal, so every worker slot gets a check mark when the run
+        succeeded and a cross otherwise. Requires ``emit.slot_done`` (a
+        craft-cli with per-slot status glyphs); older versions are skipped. The
+        main slot has no status glyph and is skipped.
         """
-        slot_done = getattr(emit, "slot_done", None)
-        if slot_done is None:
-            return
         for slot in range(1, self._parallel_slots + 1):
-            slot_done(slot, ok=ok)
+            self._set_slot_done(slot, ok=ok)
 
     def _report_dispatch(
         self,
