@@ -88,9 +88,9 @@ orchestrator row and ``Slot 01`` is worker slot ``1``. The main row shows
 parent action otherwise, with no slot label or status glyph, and ends with an
 elapsed-time counter while an action is running, for example
 ``Staging a (12.3s)``. Each worker row shows the most recently dispatched
-action for that slot. With older craft-parts versions that do not report
-completion, it also shows the latest output line produced by the action. The
-row starts with an animated braille spinner while the action is running and
+action for that slot. When craft-parts streams output identified as belonging
+to that action, the row also shows its latest output line. The row starts with
+an animated braille spinner while the action is running and
 ends with its elapsed time, for example
 ``⠋ Slot 01: Pulling a (5.2s)``. Rows are ordered by slot number, which
 keeps the main row pinned above the worker rows. With a craft-parts version
@@ -98,8 +98,7 @@ that reports action completion, Craft Application marks each worker slot as
 finished through craft-cli's ``slot_done`` API. The line keeps its last
 message and shows a check mark or cross until the slot is reused. When the
 lifecycle ends, the block is removed before subsequent messages are displayed.
-With older craft-parts versions, all worker slots are marked when the run ends; older
-craft-cli versions without ``slot_done`` show no glyphs. The busy spinner is
+Older craft-cli versions without ``slot_done`` show no glyphs. The busy spinner is
 stopped while the slot block is active so it does not overwrite slot lines. Ephemeral
 messages without a slot occupy a temporary line above the block. Permanent
 messages print above the block and the block is redrawn below them.
@@ -110,28 +109,22 @@ are indented by two spaces, the main row starts at the first column, and
 there are no status glyphs or ``<slot N>`` markers. A terminal that does
 not support ANSI escape sequences gets the same permanent lines.
 
-Craft-parts prefixes captured parallel action output lines with
+Craft-parts streams parallel action output live and prefixes each line with
 ``<slot N>``, where slot ``0`` identifies the parent process and slots
-``1`` and up identify worker slots. Markers appear only in raw (debug) and
-verbose output; brief output uses the slot block or the permanent lines
-described above. When craft-parts reports completion, captured worker output is
-replayed after the action finishes and recorded in the log rather than changing
-a slot that may already be finished or reused. With older craft-parts versions,
-brief mode routes worker output lines to the corresponding slot status line;
-unmarked output remains a global message above the block. In verbose mode,
-which has no slot block,
-marked lines are forwarded unchanged so each line keeps its slot
-attribution. Legacy negative markers such as ``<slot -1>`` are stripped and
-shown as ordinary global lines instead of reaching a slot.
+``1`` and up identify worker slots.
+Markers appear only in raw (debug) and verbose output; brief output uses the
+slot block or the permanent lines described above. In brief mode, output is
+shown on the active slot's status line. Craft-parts drains the action's output
+before marking the action complete or reusing its slot. Unexpected output for
+an inactive slot is logged without reactivating it. Unmarked output remains a global
+message above the block. In verbose mode, which has no slot block, marked
+lines are forwarded unchanged so each line keeps its attribution.
 
-While a parent-process action runs (for example an overlay-touching
-action), craft-parts redirects the process's standard descriptors into a
-pump that prefixes everything with ``<slot 0>``. Answering those lines
-live would echo the terminal's own writes back into the pump, so Craft
-Application withholds them instead: in brief mode the main row only
-carries orchestrator dispatch messages and slot-0 output is dropped, and
-in verbose mode the lines are held back and written out when the parallel
-run ends, after the descriptors have been restored.
+While a parent-process action runs (for example an overlay-touching action),
+its subprocess streams use dedicated pipes and are labelled
+``<slot 0>``. The parent process's own standard descriptors are not
+redirected, so output written directly to them is not attributed to the
+action. Worker output continues to be consumed while the parent action runs.
 
 Slot dispatch updates are not limited to brief mode: verbose output also
 receives a slot-tagged progress line with the latest dispatched action for
@@ -145,12 +138,11 @@ calls are skipped as well when the installed craft-cli predates them.
 Failures
 --------
 
-When a parallel action fails, craft-parts captures the action's output and
-traceback under the lifecycle work directory's ``.parallel-logs`` directory.
-Craft Application reports the failure as a lifecycle error and includes the
-traceback path and ``.parallel-logs`` directory in the error details and
-resolution. Individual ``.out`` and ``.err`` paths for each slot are not
-reported separately.
+When a parallel action fails, craft-parts saves the action's traceback under
+the lifecycle work directory's ``.parallel-logs`` directory. Craft Application
+reports the failure as a lifecycle error and includes the traceback path and
+``.parallel-logs`` directory in the error details and resolution. Worker output
+is streamed live rather than captured to per-action files.
 
 Overriding lifecycle execution
 ------------------------------

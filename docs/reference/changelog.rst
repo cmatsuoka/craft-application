@@ -33,35 +33,33 @@ Application
   build.
 - Brief mode shows a plain main line for parent-process orchestration above one
   status line per active slot, numbered ``Slot 01``, ``Slot 02``, and so on.
-  Worker lines carry the current action message; when completion callbacks are
-  unavailable, they also show the latest output line routed from that slot. The
+  Worker lines carry the current action message and show the active action's
+  latest output line when craft-parts streams output for it. The
   main line carries orchestrator messages only, with no slot label. Slot ``0``
   is the parent process and worker slots start at one,
-  matching the ``<slot N>`` markers emitted by craft-parts. Non-terminal output
-  falls back to permanent ``Slot NN:`` lines indented by two spaces, without
-  ``<slot N>`` markers. Output captured while craft-parts has the process
-  descriptors redirected around parent-process actions is withheld to avoid an
-  echo feedback loop: dropped in brief mode, written out at the end of the run
-  in verbose mode. Parallel action failures report the traceback path and
-  ``.parallel-logs`` directory.
+  matching the ``<slot N>`` markers emitted by craft-parts.
+  Non-terminal output falls back to permanent ``Slot NN:`` lines indented by
+  two spaces, without slot markers. Worker output is streamed live and updates
+  the active slot line; craft-parts drains output before reporting completion
+  and reusing a slot. Parent-action subprocess output uses dedicated pipes, so
+  it can also be streamed live. Parallel action failures report the traceback
+  path and ``.parallel-logs`` directory.
 - Applications that override ``LifecycleService._exec`` can continue using the
   legacy per-action ``action_executor()`` loop; the default implementation
   preserves serial behaviour when ``--slots`` is omitted, set to ``1``, or used
   with a craft-parts version that does not support parallel execution.
 - Brief mode slot lines now animate with a braille spinner and elapsed-time
-  suffix while running, and show a check mark or cross when the action finishes
-  if craft-parts supports completion callbacks. With older craft-parts versions,
-  status is updated when the executor run ends. Craft Application declares the
+  suffix while running, and show a check mark or cross when the action finishes.
+  Craft Application declares the
   slot range with ``set_slots`` and calls ``slot_done`` for worker slots.
   The main line has no slot label or status glyph and only shows an
-  elapsed-time counter, and legacy ``<slot -1>`` output markers are stripped
-  and shown as ordinary global lines. The new calls are skipped when the
+  elapsed-time counter. The new calls are skipped when the
   installed craft-cli predates them.
 - Show ``Running the parts lifecycle`` on the main line when no parent action is
   active, restore it when parent actions finish, and remove the slot block when
   lifecycle execution ends.
-- Keep replayed worker output in the log when completion callbacks are available,
-  so it cannot reactivate a finished slot or overwrite a later action.
+- Keep unexpected output for an inactive slot in the log rather than
+  reactivating its status line.
 
 Services
 ========

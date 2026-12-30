@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import textwrap
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
@@ -78,8 +79,8 @@ def _state_files(root: Path) -> dict[str, object]:
 def _marker_sequence(output: str) -> list[str]:
     """Return the action output markers in the order they were displayed.
 
-    Parallel worker output carries ``<slot N>`` labels inserted by craft-parts
-    and craft-cli; remove them so serial and parallel runs compare equal.
+    Parallel worker output carries ``<slot N>`` labels inserted by
+    craft-parts; remove them so serial and parallel runs compare equal.
     """
     markers = []
     for line in output.splitlines():
@@ -87,6 +88,18 @@ def _marker_sequence(output: str) -> list[str]:
         if cleaned.startswith(":: out:"):
             markers.append(cleaned)
     return markers
+
+
+def _check_action_output(output: str, build_slots: Mapping[str, int]) -> None:
+    """Check attribution and per-action ordering of build output markers."""
+    action_lines = re.findall(r"<slot (\d+)> :: out:([^:\s]+):(first|second)", output)
+    observed: dict[str, list[str]] = {}
+    for slot, part, sequence in action_lines:
+        assert build_slots[part] == int(slot)
+        observed.setdefault(part, []).append(sequence)
+    assert observed, output
+    assert all(lines == ["first", "second"] for lines in observed.values())
+    assert sum(map(len, observed.values())) == len(_marker_sequence(output))
 
 
 def _describe_mismatch(
@@ -140,10 +153,15 @@ def _compare_runs(
 
     serial_markers = _marker_sequence(serial_output)
     parallel_markers = _marker_sequence(parallel_output)
-    # Exact order matters: the parallel scheduler releases captured output
-    # in plan order (not completion order), so markers must match serial.
-    # If emission ordering ever changes deliberately, relax this comparison.
-    if serial_markers != parallel_markers:
+    # Parallel output is live, so markers can appear in completion order. On
+    # failure, actions already running alongside the failing one may also emit
+    # markers that the serial prefix never reached.
+    if allow_parallel_extras:
+        missing = Counter(serial_markers) - Counter(parallel_markers)
+        markers_match = not missing
+    else:
+        markers_match = Counter(serial_markers) == Counter(parallel_markers)
+    if not markers_match:
         problems.append(
             f"output marker sequences differ: {serial_markers} != {parallel_markers}"
         )
@@ -153,7 +171,7 @@ def _compare_runs(
 
 def _part_script(name: str, *, fail: bool = False) -> str:
     """Build an override-build script that emits markers and creates a file."""
-    lines = [f'echo "out:{name}"']
+    lines = [f'echo "out:{name}:first"', f'echo "out:{name}:second"']
     if fail:
         lines.append("exit 1")
     else:
@@ -220,7 +238,7 @@ def parts_lifecycle(app_metadata, fake_project, fake_services, tmp_path, request
     reason="parallel lifecycle execution requires experimental craft-parts and fork",
 )
 @pytest.mark.parametrize("scenario", list(_SCENARIOS))
-def test_run_parallel(
+def test_run_parallel(  # noqa: PLR0915
     app_metadata,
     fake_project,
     fake_services,
@@ -264,7 +282,17 @@ def test_run_parallel(
     parallel_root = tmp_path / "parallel"
 
     parallel_result = None
+    dispatched_actions = {}
+    build_slots = {}
     original_run = SlotExecutor.run
+    original_dispatch = SlotExecutor._notify_dispatch
+
+    def capture_dispatch(executor, index, slot):
+        action = executor._actions[index]
+        dispatched_actions[index] = (slot, action.part_name)
+        if action.step.name == "BUILD" and action.action_type.name != "SKIP":
+            build_slots[action.part_name] = slot
+        original_dispatch(executor, index, slot)
 
     def capture_run(executor: SlotExecutor):
         nonlocal parallel_result
@@ -272,6 +300,7 @@ def test_run_parallel(
         return parallel_result
 
     mocker.patch.object(SlotExecutor, "run", capture_run)
+    mocker.patch.object(SlotExecutor, "_notify_dispatch", capture_dispatch)
     craft_cli.emit.init(
         craft_cli.EmitterMode.VERBOSE,
         "testcraft",
@@ -305,6 +334,29 @@ def test_run_parallel(
     assert parallel_result.max_concurrent > 1
     dispatched_slots = set(re.findall(r"<slot (\d+)> ", parallel_output))
     assert len(dispatched_slots) >= 2, parallel_output
+    _check_action_output(parallel_output, build_slots)
+    assert len(dispatched_actions) > len(
+        {slot for slot, _ in dispatched_actions.values()}
+    )
+
+
+def test_action_output_check_detects_wrong_order_and_attribution():
+    dispatched = {"a": 1, "b": 1}
+    valid = (
+        "<slot 1> :: out:a:first\n"
+        "<slot 1> :: out:a:second\n"
+        "<slot 1> :: out:b:first\n"
+        "<slot 1> :: out:b:second\n"
+    )
+    _check_action_output(valid, dispatched)
+    with pytest.raises(AssertionError):
+        _check_action_output(
+            valid.replace("out:a:first", "out:a:second", 1), dispatched
+        )
+    with pytest.raises(AssertionError):
+        _check_action_output(valid.replace("<slot 1>", "<slot 2>", 1), dispatched)
+    with pytest.raises(AssertionError):
+        _check_action_output(valid.replace("out:b:first", "out:a:first"), dispatched)
 
 
 def test_parallel_differential_comparison_detects_mismatch(tmp_path):

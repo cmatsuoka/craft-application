@@ -623,6 +623,7 @@ def test_run_parallel(
         stdout=mock.ANY,
         stderr=mock.ANY,
         on_dispatch=mock.ANY,
+        on_complete=mock.ANY,
     )
     on_dispatch = executor.execute.call_args.kwargs["on_dispatch"]
     mock_progress = mocker.patch.object(lifecycle.emit, "progress")
@@ -669,7 +670,7 @@ def test_run_parallel_brief_precreates_slot_lines_and_routes_output(
     mock_open_stream = mocker.patch.object(lifecycle.emit, "open_stream")
     stream = mock_open_stream.return_value.__enter__.return_value
 
-    def execute(_actions, *, stdout, stderr, on_dispatch):
+    def execute(_actions, *, stdout, stderr, on_dispatch, on_complete):
         assert stdout is stderr
         on_dispatch(1, 1)
         stdout.write("<slot 1> compiling\n")
@@ -726,7 +727,7 @@ def test_exec_parallel_marks_slots_failed_when_execute_raises(
     mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
     mocker.patch.object(lifecycle.emit, "open_stream")
 
-    def execute(_actions, *, stdout, stderr, on_dispatch):
+    def execute(_actions, *, stdout, stderr, on_dispatch, on_complete):
         raise RuntimeError("boom")
 
     executor.execute.side_effect = execute
@@ -738,13 +739,13 @@ def test_exec_parallel_marks_slots_failed_when_execute_raises(
         mock.call(1, ok=True),
         mock.call(2, ok=True),
         mock.call(0, ok=False),
-        mock.call(1, ok=False),
-        mock.call(2, ok=False),
+        mock.call(1, ok=True),
+        mock.call(2, ok=True),
     ]
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_exec_parallel_completion_and_delayed_output(
+def test_exec_parallel_completion_and_slot_reuse(
     app_metadata, fake_services, tmp_path, mocker, fail
 ):
     service = FakePartsLifecycle(
@@ -760,15 +761,15 @@ def test_exec_parallel_completion_and_delayed_output(
     actions = [Action("a", Step.BUILD), Action("b", Step.BUILD)]
     progress = mocker.patch.object(lifecycle.emit, "progress")
     done = mocker.patch.object(lifecycle.emit, "slot_done", create=True)
-    verbose = mocker.patch.object(lifecycle.emit, "verbose")
     mocker.patch.object(lifecycle.emit, "get_mode", return_value=EmitterMode.BRIEF)
     mocker.patch.object(lifecycle.emit, "open_stream")
 
     def execute(_actions, *, stdout, stderr, on_dispatch, on_complete):
         on_dispatch(0, 1)
+        stdout.write("<slot 1> output from a\n")
         on_complete(0, 1, True)  # noqa: FBT003
         on_dispatch(1, 1)
-        stdout.write("<slot 1> delayed output from a\n")
+        stdout.write("<slot 1> output from b\n")
         on_complete(1, 1, not fail)
         if fail:
             raise RuntimeError("action failed")
@@ -791,10 +792,11 @@ def test_exec_parallel_completion_and_delayed_output(
     ]
     assert mock.call("Slot 01: Building b", slot=1) in progress.mock_calls
     assert (
-        mock.call("Slot 01: Building b  delayed output from a", slot=1)
-        not in progress.mock_calls
+        mock.call("Slot 01: Building a  output from a", slot=1) in progress.mock_calls
     )
-    verbose.assert_any_call("<slot 1> delayed output from a")
+    assert (
+        mock.call("Slot 01: Building b  output from b", slot=1) in progress.mock_calls
+    )
 
 
 def test_completed_pull_stays_done_when_output_is_replayed(
@@ -892,7 +894,7 @@ def test_parallel_main_status_and_clear_after_completion(
         on_complete(0, 0, True)  # noqa: FBT003
         on_dispatch(1, 1)
         on_complete(1, 1, not fail)
-        # Output replayed after completion can reactivate the slot line.
+        # Late output must not reactivate the slot line.
         stdout.write("<slot 1> late output\n")
         if fail:
             raise RuntimeError("failed")
@@ -1516,13 +1518,7 @@ def test_devel_base_no_error(fake_parts_lifecycle, build_plan_service, mocker):
 
 
 def test_slot_output_router_routes_marked_lines_and_passes_others():
-    """Worker-slot output goes to the slot callback; other lines pass through.
-
-    Negative (legacy) markers are stripped and passed through as plain output.
-    Slot-0 lines are dropped: in brief mode the main row only shows dispatch
-    messages, and answering pumped output would feed the descriptor
-    redirection loop around parent-process actions.
-    """
+    """Slot output reaches the callback; other lines pass through."""
     raw = io.StringIO()
     slot_lines: list[tuple[int, str]] = []
     router = lifecycle._SlotOutputRouter(
@@ -1530,40 +1526,27 @@ def test_slot_output_router_routes_marked_lines_and_passes_others():
     )
 
     assert router.write(
-        "<slot -1> legacy\n<slot 0> orchestrator\n<slot 1> compiling\n"
-        "plain output\n<slot 2> link"
-    ) == len(
-        "<slot -1> legacy\n<slot 0> orchestrator\n<slot 1> compiling\n"
-        "plain output\n<slot 2> link"
-    )
+        "<slot 0> parent\n<slot 1> compiling\nplain output\n<slot 2> link"
+    ) == len("<slot 0> parent\n<slot 1> compiling\nplain output\n<slot 2> link")
     router.flush()
 
     assert slot_lines == [
+        (0, "parent"),
         (1, "compiling"),
         (2, "link"),
     ]
-    assert raw.getvalue() == "legacy\nplain output\n"
+    assert raw.getvalue() == "plain output\n"
 
 
 def test_slot_output_router_keeps_markers_without_callback():
-    """Without a callback, marked lines keep their slot attribution prefix.
-
-    Only legacy negative markers are stripped before forwarding. Slot-0
-    lines are deferred until release_deferred(): craft-parts pumps them
-    while its descriptors are redirected, and forwarding them immediately
-    would echo back into the pump.
-    """
+    """Without a callback, marked lines keep their attribution prefix."""
     raw = io.StringIO()
     router = lifecycle._SlotOutputRouter(raw, None)
 
-    router.write("<slot -1> legacy\n<slot 0> first\n<slot 1> second\n")
+    router.write("<slot 0> first\n<slot 1> second\n")
     router.flush()
 
-    assert raw.getvalue() == "legacy\n<slot 1> second\n"
-
-    router.release_deferred()
-
-    assert raw.getvalue() == "legacy\n<slot 1> second\n<slot 0> first\n"
+    assert raw.getvalue() == "<slot 0> first\n<slot 1> second\n"
 
 
 def test_format_slot_status_uses_one_based_slot_numbers():
