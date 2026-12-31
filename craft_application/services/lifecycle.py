@@ -582,6 +582,13 @@ class LifecycleService(base.AppService):
                             active_slots.discard(slot)
                             slot_results[slot] = ok
                             if brief_slots:
+                                if ok and (message := self._slot_messages.get(slot)):
+                                    emit.progress(
+                                        self._format_slot_status(
+                                            slot, f"{message} :: complete"
+                                        ),
+                                        slot=slot,
+                                    )
                                 self._set_slot_done(slot, ok=ok)
 
                     try:

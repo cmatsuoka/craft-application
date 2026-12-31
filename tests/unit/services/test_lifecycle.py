@@ -797,6 +797,10 @@ def test_exec_parallel_completion_and_slot_reuse(
     assert (
         mock.call("Slot 01: Building b  output from b", slot=1) in progress.mock_calls
     )
+    assert mock.call("Slot 01: Building a :: complete", slot=1) in progress.mock_calls
+    assert (
+        mock.call("Slot 01: Building b :: complete", slot=1) in progress.mock_calls
+    ) is (not fail)
 
 
 def test_completed_pull_stays_done_when_output_is_replayed(
@@ -844,6 +848,11 @@ def test_completed_pull_stays_done_when_output_is_replayed(
     service._exec(actions)
     pull = events.index(("progress", ("Slot 02: Pulling python-runtime",), {"slot": 2}))
     completed = events.index(("done", (2,), {"ok": True}), pull)
+    assert events[completed - 1] == (
+        "progress",
+        ("Slot 02: Pulling python-runtime :: complete",),
+        {"slot": 2},
+    )
     assert ("progress", ("Slot 01: Building python-runtime",), {"slot": 1}) in events[
         completed:
     ]

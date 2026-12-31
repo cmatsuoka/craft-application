@@ -95,9 +95,10 @@ ends with its elapsed time, for example
 ``⠋ Slot 01: Pulling a (5.2s)``. Rows are ordered by slot number, which
 keeps the main row pinned above the worker rows. With a craft-parts version
 that reports action completion, Craft Application marks each worker slot as
-finished through craft-cli's ``slot_done`` API. The line keeps its last
-message and shows a check mark or cross until the slot is reused. When the
-lifecycle ends, the block is removed before subsequent messages are displayed.
+finished through craft-cli's ``slot_done`` API. On success, the action message
+ends in ``:: complete`` and shows a check mark until the slot is reused. A
+failed action shows a cross and retains its last message. When the lifecycle
+ends, the block is removed before subsequent messages are displayed.
 Older craft-cli versions without ``slot_done`` show no glyphs. The busy spinner is
 stopped while the slot block is active so it does not overwrite slot lines. Ephemeral
 messages without a slot occupy a temporary line above the block. Permanent
